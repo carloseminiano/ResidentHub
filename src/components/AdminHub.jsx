@@ -61,6 +61,25 @@ function buildMoveInLabel(advMonths, depMonths, utilDep) {
   return parts.length > 0 ? parts.join(' + ') : 'No Advance / Deposit';
 }
 
+function isPinActive(ad) {
+  if (!ad) return false;
+  if (!ad.pinned) return false;
+  if (!ad.pinnedUntil) return true;
+  const end = new Date(`${String(ad.pinnedUntil).slice(0, 10)}T23:59:59`);
+  if (Number.isNaN(end.getTime())) return true;
+  return Date.now() <= end.getTime();
+}
+
+function resolvePinExpiry(currentPinnedUntil, pinDays, startFromToday = false) {
+  const days = Math.max(1, parseInt(pinDays, 10) || 7);
+  const todayISO = getTodayISO();
+  const base =
+    !startFromToday && currentPinnedUntil && String(currentPinnedUntil) >= todayISO
+      ? String(currentPinnedUntil).slice(0, 10)
+      : todayISO;
+  return stackExpiryDate(base, days);
+}
+
 function createEmptyListing(existingListings = []) {
   const nextNum =
     existingListings.reduce((max, item) => {
@@ -78,6 +97,7 @@ function createEmptyListing(existingListings = []) {
     price: '4000',
     priceLabel: '₱4,000/mo',
     pinned: false,
+    pinnedUntil: '',
     planType: 'Paid',
     status: 'active',
     publishedAt: today,
@@ -146,6 +166,7 @@ function hydrateListingForEdit(listing) {
   return {
     ...base,
     ...listing,
+    pinnedUntil: listing.pinnedUntil ? String(listing.pinnedUntil).slice(0, 10) : '',
     price: toDigitsString(listing.price ?? base.price),
     editsUsed: toDigitsString(listing.editsUsed ?? 0),
     rental: {
@@ -240,6 +261,9 @@ export default function AdminHub({
     method: 'QR Ph / GCash',
     refNumber: '',
     pinAd: false,
+    pinDays: 7,
+    customPinDays: '',
+    pinStartToday: true,
     note: '',
   });
   const [confirmState, setConfirmState] = useState(null);
@@ -329,7 +353,10 @@ export default function AdminHub({
       amountPHP: String(CLARKHUB_CONFIG.pricing.standardMonthly),
       method: 'QR Ph / GCash',
       refNumber: '',
-      pinAd: Boolean(listing.pinned),
+      pinAd: isPinActive(listing),
+      pinDays: 7,
+      customPinDays: '',
+      pinStartToday: true,
       note: '',
     });
   };
@@ -339,6 +366,12 @@ export default function AdminHub({
     if (grantForm.customDays !== '' && Number.isFinite(custom) && custom > 0) return custom;
     return Number(grantForm.days) || 0;
   }, [grantForm.days, grantForm.customDays]);
+
+  const effectivePinDays = useMemo(() => {
+    const custom = parseInt(grantForm.customPinDays, 10);
+    if (grantForm.customPinDays !== '' && Number.isFinite(custom) && custom > 0) return custom;
+    return Number(grantForm.pinDays) || 7;
+  }, [grantForm.pinDays, grantForm.customPinDays]);
 
   const duplicateRefDetected = useMemo(() => {
     if (grantForm.type !== 'Paid') return false;
@@ -364,19 +397,33 @@ export default function AdminHub({
 
     const newExpiry = stackExpiryDate(grantTarget.expiresAt, effectiveGrantDays);
     const amount = grantForm.type === 'Paid' ? Number(grantForm.amountPHP) || 0 : 0;
+    const newPinnedUntil = grantForm.pinAd
+      ? resolvePinExpiry(grantTarget.pinnedUntil, effectivePinDays, grantForm.pinStartToday)
+      : '';
+
+    const summaryLines = [
+      `Listing: [${grantTarget.code}] ${grantTarget.title}`,
+      `Action: +${effectiveGrantDays} Days (${grantForm.type})`,
+      `Expiry: ${formatShortDate(grantTarget.expiresAt)} → ${formatShortDate(newExpiry)}`,
+    ];
+    if (grantForm.pinAd) {
+      summaryLines.push(
+        `Top Pin: +${effectivePinDays}d (${grantForm.pinStartToday ? 'from Today' : 'stacked'}) → ends ${formatShortDate(newPinnedUntil)}`
+      );
+    } else if (isPinActive(grantTarget)) {
+      summaryLines.push('Top Pin: Unpinned (removed)');
+    }
+    summaryLines.push(
+      `Amount: ${grantForm.type === 'Paid' ? formatPHP(amount) : '₱0.00 FREE COMP'}`,
+      grantForm.type === 'Paid'
+        ? `Ref #: ${grantForm.refNumber.trim().toUpperCase()} (${grantForm.method})`
+        : `Reason: ${grantForm.note.trim() || 'Admin Free Comp'}`
+    );
 
     setConfirmState({
       tone: grantForm.type === 'Paid' ? 'emerald' : 'amber',
       title: grantForm.type === 'Paid' ? 'Confirm Paid Access Extension' : 'Confirm Free Comp Grant',
-      summaryLines: [
-        `Listing: [${grantTarget.code}] ${grantTarget.title}`,
-        `Action: +${effectiveGrantDays} Days (${grantForm.type})`,
-        `Expiry: ${formatShortDate(grantTarget.expiresAt)} → ${formatShortDate(newExpiry)}`,
-        `Amount: ${grantForm.type === 'Paid' ? formatPHP(amount) : '₱0.00 FREE COMP'}`,
-        grantForm.type === 'Paid'
-          ? `Ref #: ${grantForm.refNumber.trim().toUpperCase()} (${grantForm.method})`
-          : `Reason: ${grantForm.note.trim() || 'Admin Free Comp'}`,
-      ],
+      summaryLines,
       confirmLabel: grantForm.type === 'Paid' ? 'Confirm & Log Payment' : 'Confirm Free Comp',
       onConfirm: () => {
         const txId = `TX-${new Date().getFullYear()}-${String(ledger.length + 1).padStart(3, '0')}`;
@@ -385,7 +432,8 @@ export default function AdminHub({
           expiresAt: newExpiry,
           status: 'active',
           planType: grantForm.type,
-          pinned: grantForm.pinAd,
+          pinned: Boolean(grantForm.pinAd),
+          pinnedUntil: newPinnedUntil,
         };
 
         const newTx = {
@@ -405,8 +453,8 @@ export default function AdminHub({
           note:
             grantForm.note.trim() ||
             (grantForm.type === 'Paid'
-              ? `+${effectiveGrantDays}d Paid Extension${grantForm.pinAd ? ' + Top Pin' : ''}`
-              : `+${effectiveGrantDays}d Admin Free Comp`),
+              ? `+${effectiveGrantDays}d Paid Extension${grantForm.pinAd ? ` + Pin (${effectivePinDays}d)` : ''}`
+              : `+${effectiveGrantDays}d Admin Free Comp${grantForm.pinAd ? ` + Pin (${effectivePinDays}d)` : ''}`),
         };
 
         setListings((prev) => prev.map((item) => (item.code === grantTarget.code ? updatedListing : item)));
@@ -486,6 +534,7 @@ export default function AdminHub({
       price: Number(draft.price) || 0,
       priceLabel: draft.priceLabel.trim(),
       pinned: Boolean(draft.pinned),
+      pinnedUntil: draft.pinned ? (draft.pinnedUntil || '') : '',
       planType: draft.planType || 'Paid',
       status: draft.status || 'active',
       publishedAt: draft.publishedAt || getTodayISO(),
@@ -584,8 +633,21 @@ export default function AdminHub({
 
   // --- QUICK AD STATUS TOGGLES ---
   const togglePin = (ad) => {
-    setListings((prev) => prev.map((item) => (item.code === ad.code ? { ...item, pinned: !item.pinned } : item)));
-    notify(ad.pinned ? `Unpinned ${ad.code}.` : `Pinned ${ad.code} to top.`);
+    const active = isPinActive(ad);
+    if (active) {
+      setListings((prev) =>
+        prev.map((item) => (item.code === ad.code ? { ...item, pinned: false, pinnedUntil: '' } : item))
+      );
+      notify(`Unpinned ${ad.code}.`);
+    } else {
+      const until = resolvePinExpiry('', 7, true);
+      setListings((prev) =>
+        prev.map((item) =>
+          item.code === ad.code ? { ...item, pinned: true, pinnedUntil: until } : item
+        )
+      );
+      notify(`Pinned ${ad.code} for 7 days (until ${formatShortDate(until)}).`);
+    }
   };
 
   const togglePause = (ad) => {
@@ -627,7 +689,7 @@ export default function AdminHub({
         onConfirm: () => {
           if (linkedAd) {
             setListings((prev) =>
-              prev.map((a) => (a.code === linkedAd.code ? { ...a, status: 'blocked', pinned: false } : a))
+              prev.map((a) => (a.code === linkedAd.code ? { ...a, status: 'blocked', pinned: false, pinnedUntil: '' } : a))
             );
             if (!isPhoneBlacklisted(blacklist, linkedAd.phone)) {
               setBlacklist((prev) => [
@@ -885,9 +947,9 @@ export default function AdminHub({
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800">
                             {CATEGORY_MAP[ad.category]?.shortLabel || ad.category}
                           </span>
-                          {ad.pinned && (
+                          {isPinActive(ad) && (
                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                              Pinned
+                              {ad.pinnedUntil ? `Pin → ${formatShortDate(ad.pinnedUntil)}` : 'Pinned'}
                             </span>
                           )}
                           <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${badge.cls}`}>
@@ -932,9 +994,9 @@ export default function AdminHub({
                         <button
                           type="button"
                           onClick={() => togglePin(ad)}
-                          title="Toggle Top Pin"
+                          title="Toggle Top Pin (7d from today)"
                           className={`flex-1 py-1.5 rounded-lg flex items-center justify-center border ${
-                            ad.pinned
+                            isPinActive(ad)
                               ? 'bg-amber-50 border-amber-300 text-amber-700'
                               : 'bg-white border-slate-200 text-slate-500'
                           }`}
@@ -1521,14 +1583,78 @@ export default function AdminHub({
                 </>
               )}
 
-              <label className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={grantForm.pinAd}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, pinAd: e.target.checked }))}
-                />
-                <span className="font-semibold text-amber-900">Pin listing to top of category (+₱50 add-on)</span>
-              </label>
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 space-y-2">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={grantForm.pinAd}
+                    onChange={(e) => setGrantForm((prev) => ({ ...prev, pinAd: e.target.checked }))}
+                  />
+                  <span className="font-semibold text-amber-900">Pin listing to top of category (+₱50 add-on)</span>
+                </label>
+
+                {grantForm.pinAd && (
+                  <div className="space-y-1.5 pt-1 border-t border-amber-200/80">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-amber-900">Pin Duration:</span>
+                      <div className="flex gap-1">
+                        {[3, 7, 15, 30].map((pd) => (
+                          <button
+                            key={pd}
+                            type="button"
+                            onClick={() => setGrantForm((prev) => ({ ...prev, pinDays: pd, customPinDays: '' }))}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              grantForm.customPinDays === '' && grantForm.pinDays === pd
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-white text-amber-900 border-amber-200'
+                            }`}
+                          >
+                            +{pd}d
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={grantForm.customPinDays}
+                      onChange={(e) => setGrantForm((prev) => ({ ...prev, customPinDays: cleanDigits(e.target.value) }))}
+                      placeholder="Custom pin days (optional, e.g., 7, 14)"
+                      className="w-full px-2.5 py-1.5 text-[11px] bg-white border border-amber-200 rounded-lg"
+                    />
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setGrantForm((prev) => ({ ...prev, pinStartToday: true }))}
+                        className={`py-1 px-2 rounded-lg text-[10px] font-bold border ${
+                          grantForm.pinStartToday
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white text-amber-900 border-amber-200'
+                        }`}
+                      >
+                        Starts Today ({formatShortDate(getTodayISO())})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGrantForm((prev) => ({ ...prev, pinStartToday: false }))}
+                        className={`py-1 px-2 rounded-lg text-[10px] font-bold border ${
+                          !grantForm.pinStartToday
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white text-amber-900 border-amber-200'
+                        }`}
+                      >
+                        Stacks on Current Pin
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] font-bold text-amber-950">
+                      Pin Ends: {formatShortDate(resolvePinExpiry(grantTarget.pinnedUntil, effectivePinDays, grantForm.pinStartToday))}
+                    </p>
+                  </div>
+                )}
+              </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Note / Reason (Optional)</label>
