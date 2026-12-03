@@ -25,6 +25,20 @@ import {
   formatPHP,
 } from '../utils/helpers';
 
+// Mobile-friendly numeric sanitizer: allows clearing to '' and typing over '0' cleanly
+const cleanDigits = (val) => String(val ?? '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+
+function buildMoveInLabel(advMonths, depMonths, utilDep) {
+  const adv = Number(advMonths) || 0;
+  const dep = Number(depMonths) || 0;
+  const util = Number(utilDep) || 0;
+  const parts = [];
+  if (adv > 0) parts.push(`${adv} Mo Advance`);
+  if (dep > 0) parts.push(`${dep} Mo Deposit`);
+  if (util > 0) parts.push(`₱${util.toLocaleString()} Utility Dep`);
+  return parts.length > 0 ? parts.join(' + ') : 'No Advance / Deposit';
+}
+
 const PLANS = [
   {
     id: 'founding',
@@ -71,6 +85,10 @@ export default function AdvertiseTab({
   const [landmark, setLandmark] = useState('');
   const [extraField1, setExtraField1] = useState('');
   const [extraField2, setExtraField2] = useState('');
+  const [billsSetup, setBillsSetup] = useState('All-In / Free Bills');
+  const [moveInAdvanceMonths, setMoveInAdvanceMonths] = useState('1');
+  const [moveInDepositMonths, setMoveInDepositMonths] = useState('1');
+  const [utilityDeposit, setUtilityDeposit] = useState('0');
   const [agreedRules, setAgreedRules] = useState(false);
 
   useEffect(() => {
@@ -115,8 +133,8 @@ export default function AdvertiseTab({
         return {
           f1Label: 'Room Types & Monthly Rates',
           f1Placeholder: 'e.g., Upper Deck ₱4,000 (3 slots), Solo Room ₱6,500 (1 slot)',
-          f2Label: 'Bills Setup & Move-In Terms',
-          f2Placeholder: 'e.g., All-in bills • 1 Mo Adv + 1 Mo Dep • No curfew',
+          f2Label: 'Amenities / House Rules (Optional)',
+          f2Placeholder: 'e.g., 24/7 No curfew, Aircon, Fiber Wi-Fi, CCTV',
         };
       case 'laundry':
         return {
@@ -156,11 +174,16 @@ export default function AdvertiseTab({
     }
   }, [category]);
 
+  const moveInPreview = useMemo(
+    () => buildMoveInLabel(moveInAdvanceMonths, moveInDepositMonths, utilityDeposit),
+    [moveInAdvanceMonths, moveInDepositMonths, utilityDeposit]
+  );
+
   // Compose clean, structured submission text for SMS / Email / Copy
   const composedSubmission = useMemo(() => {
     const selectedPlan = PLANS.find((p) => p.id === planId) || PLANS[0];
     const catObj = CATEGORIES.find((c) => c.id === category);
-    return [
+    const lines = [
       `CLARKHUB AD SUBMISSION (${selectedPlan.label} — ${selectedPlan.priceText})`,
       `Category: ${catObj?.label || category}`,
       `Area: ${area}`,
@@ -169,10 +192,31 @@ export default function AdvertiseTab({
       `Public Mobile #: ${phone.trim() || '[09XX-XXX-XXXX]'} (${contactPref})`,
       `Landmark: ${landmark.trim() || '[Nearest Gate / Street]'}`,
       `${categoryPrompts.f1Label}: ${extraField1.trim() || '[Enter Rates/Details]'}`,
-      `${categoryPrompts.f2Label}: ${extraField2.trim() || '[Enter Terms/Hours]'}`,
-      `Policy: Confirmed no prohibited items & non-refundable once live.`,
-    ].join('\n');
-  }, [planId, category, area, title, sellerName, phone, contactPref, landmark, extraField1, extraField2, categoryPrompts]);
+    ];
+
+    if (category === 'rentals') {
+      lines.push(`Bills Setup: ${billsSetup}`);
+      lines.push(`Move-In Terms: ${moveInPreview}`);
+    }
+
+    lines.push(`${categoryPrompts.f2Label}: ${extraField2.trim() || '[Enter Terms/Hours]'}`);
+    lines.push(`Policy: Confirmed no prohibited items & non-refundable once live.`);
+    return lines.join('\n');
+  }, [
+    planId,
+    category,
+    area,
+    title,
+    sellerName,
+    phone,
+    contactPref,
+    landmark,
+    extraField1,
+    extraField2,
+    billsSetup,
+    moveInPreview,
+    categoryPrompts,
+  ]);
 
   const lifecycleMeta = (ad) => {
     const life = getListingLifecycle(ad);
@@ -500,6 +544,63 @@ export default function AdvertiseTab({
               <p className="text-[10px] font-extrabold uppercase tracking-wide text-[#0F3D5E]">
                 Tailored Details for {CATEGORIES.find((c) => c.id === category)?.label}
               </p>
+
+              {category === 'rentals' && (
+                <div className="space-y-2">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">Bills Setup</label>
+                    <select
+                      value={billsSetup}
+                      onChange={(e) => setBillsSetup(e.target.value)}
+                      className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl"
+                    >
+                      <option>All-In / Free Bills</option>
+                      <option>Own Submeter / Excl. Bills</option>
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-700 mb-1">Advance (Mos)</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={moveInAdvanceMonths}
+                        onChange={(e) => setMoveInAdvanceMonths(cleanDigits(e.target.value))}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-700 mb-1">Deposit (Mos)</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={moveInDepositMonths}
+                        onChange={(e) => setMoveInDepositMonths(cleanDigits(e.target.value))}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-700 mb-1">Utility Dep (₱)</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
+                        value={utilityDeposit}
+                        onChange={(e) => setUtilityDeposit(cleanDigits(e.target.value))}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-slate-600 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+                    Move-In Terms: <strong className="text-[#0F3D5E]">{moveInPreview}</strong>
+                  </p>
+                </div>
+              )}
+
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
                   {categoryPrompts.f1Label}
