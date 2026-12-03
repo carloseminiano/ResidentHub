@@ -31,6 +31,8 @@ import {
   safeLoadStorage,
   safeSaveStorage,
 } from './utils/helpers';
+import { supabase } from './utils/supabase';
+
 // Matches src/components/ExploreTabs.jsx (change to './components/ExploreTab' if you rename the file)
 import ExploreTab from './components/ExploreTabs';
 import AdvertiseTab from './components/AdvertiseTab';
@@ -83,7 +85,7 @@ export default function App() {
   const [advertisePresetCat, setAdvertisePresetCat] = useState('rentals');
 
   // --- PERSISTENT APP STATE ---
-  const [listings, setListings] = useState(() =>
+  const [listings, setListingsState] = useState(() =>
     loadSyncedStorage(STORAGE_KEYS.listings, SEED_SIG_KEYS.listings, INITIAL_LISTINGS)
   );
   const [ledger, setLedger] = useState(() => safeLoadStorage(STORAGE_KEYS.ledger, INITIAL_LEDGER));
