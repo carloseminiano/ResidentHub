@@ -62,10 +62,27 @@ export function isListingActive(listing) {
 // --- PHONE, BLACKLIST & DIRECT SMS HELPERS ---
 
 export function normalizePhone(phone = '') {
-  const digits = String(phone).replace(/\D/g, '');
-  if (digits.startsWith('63') && digits.length === 12) return `+${digits}`;
-  if (digits.startsWith('0') && digits.length === 11) return `+63${digits.slice(1)}`;
-  return digits ? `+${digits}` : '';
+  const raw = String(phone).trim();
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+
+  // Emergency & utility shortcodes (e.g. 911)
+  if (digits.length <= 5) return digits;
+
+  // PH mobile: 639XXXXXXXXX (12 digits)
+  if (digits.startsWith('639') && digits.length === 12) return `+${digits}`;
+  // PH mobile: 09XXXXXXXXX (11 digits)
+  if (digits.startsWith('09') && digits.length === 11) return `+63${digits.slice(1)}`;
+  // PH mobile without leading 0: 9XXXXXXXXX (10 digits)
+  if (digits.startsWith('9') && digits.length === 10) return `+63${digits}`;
+
+  // PH landline with area code: 045XXXXXXX or 02XXXXXXXX (10 digits)
+  if (digits.startsWith('0') && digits.length === 10) return `+63${digits.slice(1)}`;
+  // PH landline with country code: 6345XXXXXXX or 632XXXXXXXX (11 digits)
+  if (digits.startsWith('63') && digits.length === 11) return `+${digits}`;
+
+  // Fallback: preserve leading + if explicitly supplied, otherwise keep raw digits
+  return raw.startsWith('+') ? `+${digits}` : digits;
 }
 
 export function maskPhone(phone = '') {
@@ -82,6 +99,7 @@ export function isPhoneBlacklisted(blacklist = [], phone = '') {
 
 export function buildSmsHref(phone, body = '') {
   const clean = normalizePhone(phone) || phone;
+  if (!body) return `sms:${clean}`;
   return `sms:${clean}?body=${encodeURIComponent(body)}`;
 }
 
@@ -223,7 +241,8 @@ function triggerFileDownload(content, filename, mimeType) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  // Delay revocation so mobile browsers finish initiating the download
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function exportLedgerToCSV(ledger = []) {
@@ -246,7 +265,8 @@ export function exportLedgerToCSV(ledger = []) {
       .map(escapeCell)
       .join(',')
   );
-  const csv = [headers.join(','), ...rows].join('\n');
+  // Prepend UTF-8 BOM so Excel renders ₱ cleanly
+  const csv = `\uFEFF${[headers.join(','), ...rows].join('\n')}`;
   triggerFileDownload(csv, `clarkhub-ledger-${getTodayISO()}.csv`, 'text/csv;charset=utf-8;');
 }
 
