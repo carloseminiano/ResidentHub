@@ -463,4 +463,1562 @@ export default function AdminHub({
     notify(ad.pinned ? `Unpinned ${ad.code}.` : `Pinned ${ad.code} to top.`);
   };
 
-  const togglePause
+  const togglePause = (ad) => {
+    const nextStatus = ad.status === 'paused' ? 'active' : 'paused';
+    setListings((prev) => prev.map((item) => (item.code === ad.code ? { ...item, status: nextStatus } : item)));
+    notify(nextStatus === 'paused' ? `Paused ${ad.code}.` : `Resumed ${ad.code}.`);
+  };
+
+  // --- REPORT MODERATION & BLACKLIST ---
+  const moderateReport = (report, action) => {
+    const linkedAd = listings.find((a) => a.code === report.adCode);
+
+    if (action === 'dismiss') {
+      setReports((prev) => prev.map((r) => (r.id === report.id ? { ...r, status: 'Dismissed' } : r)));
+      notify(`Dismissed report ${report.id}.`);
+      return;
+    }
+
+    if (action === 'pause') {
+      if (linkedAd) {
+        setListings((prev) => prev.map((a) => (a.code === linkedAd.code ? { ...a, status: 'paused' } : a)));
+      }
+      setReports((prev) => prev.map((r) => (r.id === report.id ? { ...r, status: 'Paused' } : r)));
+      notify(`Paused ${report.adCode} pending verification.`);
+      return;
+    }
+
+    if (action === 'block') {
+      setConfirmState({
+        tone: 'red',
+        title: 'Remove Ad & Blacklist Number?',
+        summaryLines: [
+          `Listing: [${report.adCode}] ${report.adTitle}`,
+          `Phone: ${linkedAd ? linkedAd.phone : 'No linked phone found'}`,
+          `Reason: ${report.reason}`,
+          'This hides the listing permanently and blocks the phone number from future ads (No-Refund Policy).',
+        ],
+        confirmLabel: 'Remove & Block Number',
+        onConfirm: () => {
+          if (linkedAd) {
+            setListings((prev) =>
+              prev.map((a) => (a.code === linkedAd.code ? { ...a, status: 'blocked', pinned: false } : a))
+            );
+            if (!isPhoneBlacklisted(blacklist, linkedAd.phone)) {
+              setBlacklist((prev) => [
+                {
+                  phone: normalizePhone(linkedAd.phone),
+                  reason: `${report.reason} (${report.adCode})`,
+                  blockedAt: getTodayISO(),
+                },
+                ...prev,
+              ]);
+            }
+          }
+          setReports((prev) => prev.map((r) => (r.id === report.id ? { ...r, status: 'Removed' } : r)));
+          setConfirmState(null);
+          notify(`Removed ${report.adCode} and blacklisted number.`);
+        },
+      });
+    }
+  };
+
+  const addManualBlacklist = () => {
+    const clean = normalizePhone(blockPhoneInput);
+    if (!clean || clean.length < 11) {
+      notify('Enter a valid PH number to blacklist.');
+      return;
+    }
+    if (isPhoneBlacklisted(blacklist, clean)) {
+      notify('Number is already blacklisted.');
+      return;
+    }
+    setBlacklist((prev) => [
+      { phone: clean, reason: blockReasonInput.trim() || 'Manual Admin Block', blockedAt: getTodayISO() },
+      ...prev,
+    ]);
+    setBlockPhoneInput('');
+    setBlockReasonInput('');
+    notify(`Blacklisted ${clean}.`);
+  };
+
+  // --- VOID LEDGER ENTRY ---
+  const requestVoidTx = (tx) => {
+    if (tx.type === 'Void') return;
+    setConfirmState({
+      tone: 'red',
+      title: 'Void Ledger Transaction?',
+      summaryLines: [
+        `Transaction: ${tx.id} (${tx.adCode})`,
+        `Original: ${tx.type} • ${formatPHP(tx.amountPHP)} • Ref: ${tx.refNumber}`,
+        'The row stays in your audit trail marked VOID and is excluded from Net Cash Collected.',
+      ],
+      confirmLabel: 'Mark Entry VOID',
+      onConfirm: () => {
+        setLedger((prev) =>
+          prev.map((item) =>
+            item.id === tx.id
+              ? { ...item, type: 'Void', note: `[VOIDED ${getTodayISO()}] ${item.note}` }
+              : item
+          )
+        );
+        setConfirmState(null);
+        notify(`Marked ${tx.id} as VOID.`);
+      },
+    });
+  };
+
+  // --- BACKUP & RESTORE ---
+  const handleExportJSON = () => {
+    exportBackupJSON({ listings, ledger, reports, blacklist, broadcast, hotlines });
+    const nowIso = new Date().toISOString();
+    if (setLastBackup) setLastBackup(nowIso);
+    notify('Downloaded full JSON backup.');
+  };
+
+  const handleImportJSON = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (!Array.isArray(parsed.listings) || !Array.isArray(parsed.ledger)) {
+          notify('Invalid backup file — missing listings or ledger.');
+          return;
+        }
+        setListings(parsed.listings);
+        setLedger(parsed.ledger);
+        if (Array.isArray(parsed.reports)) setReports(parsed.reports);
+        if (Array.isArray(parsed.blacklist)) setBlacklist(parsed.blacklist);
+        if (parsed.broadcast && setBroadcast) setBroadcast(parsed.broadcast);
+        if (Array.isArray(parsed.hotlines) && setHotlines) setHotlines(parsed.hotlines);
+        notify(`Restored ${parsed.listings.length} listings & ${parsed.ledger.length} ledger rows.`);
+      } catch {
+        notify('Could not read JSON backup file.');
+      } finally {
+        e.target.value = '';
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const lifecycleBadge = (ad) => {
+    const life = getListingLifecycle(ad);
+    const daysLeft = getDaysRemaining(ad.expiresAt);
+    if (life === 'blocked') return { text: 'Blocked', cls: 'bg-red-100 text-red-700' };
+    if (life === 'paused') return { text: 'Paused', cls: 'bg-slate-200 text-slate-700' };
+    if (life === 'expired') return { text: 'Expired', cls: 'bg-red-50 text-red-600 border border-red-200' };
+    if (life === 'expiring') return { text: `${daysLeft}d left`, cls: 'bg-amber-100 text-amber-800' };
+    return { text: `${daysLeft}d left`, cls: 'bg-emerald-100 text-emerald-800' };
+  };
+
+  return (
+    <div className="absolute inset-0 z-50 flex flex-col bg-slate-50 overflow-hidden">
+      {/* EXECUTIVE DARK NAVY HEADER */}
+      <header className="shrink-0 bg-[#0B192C] text-white px-4 pt-3 pb-2.5 border-b border-slate-800">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+              <Shield className="w-4 h-4 text-emerald-400" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold leading-tight truncate">Solo Admin Command</h2>
+              <p className="text-[11px] text-slate-300 truncate">
+                {formatPHP(summary.netCash)} net • {summary.activePaidCount} paid • {summary.activeCompCount} comp
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100"
+          >
+            <X className="w-3.5 h-3.5" />
+            Exit
+          </button>
+        </div>
+
+        {/* 4 ADMIN SUB-TABS */}
+        <div className="grid grid-cols-4 gap-1.5 mt-3">
+          {[
+            { id: 'ads', label: 'Ads', badge: summary.expiringCount > 0 ? summary.expiringCount : null, badgeCls: 'bg-amber-500 text-slate-950' },
+            { id: 'reports', label: 'Reports', badge: pendingReportsCount > 0 ? pendingReportsCount : null, badgeCls: 'bg-red-500 text-white' },
+            { id: 'financials', label: 'Finance', badge: null },
+            { id: 'system', label: 'System', badge: backupOverdue ? '!' : null, badgeCls: 'bg-amber-500 text-slate-950' },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`relative py-1.5 px-2 rounded-lg text-xs font-semibold transition ${
+                tab === item.id
+                  ? 'bg-white text-[#0B192C]'
+                  : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <span>{item.label}</span>
+              {item.badge !== null && (
+                <span className={`ml-1 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold ${item.badgeCls}`}>
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {/* LOCAL TOAST FALLBACK */}
+      {localToast && (
+        <div className="absolute top-28 left-4 right-4 z-50 bg-slate-900 text-white text-xs font-medium px-3 py-2 rounded-lg shadow-lg text-center">
+          {localToast}
+        </div>
+      )}
+
+      {/* SCROLLABLE WORKSPACE */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {/* 7-DAY BACKUP REMINDER */}
+        {backupOverdue && tab !== 'system' && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                {daysSinceBackup === null
+                  ? 'No JSON backup yet. Download a backup to protect localStorage.'
+                  : `Last backup was ${daysSinceBackup} days ago.`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportJSON}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold"
+            >
+              Backup
+            </button>
+          </div>
+        )}
+
+        {/* ==================== TAB 1: ADS & ACCESS ==================== */}
+        {tab === 'ads' && (
+          <>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search code, title, area, phone..."
+                  className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F3D5E]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={openCreateListing}
+                className="shrink-0 flex items-center gap-1 px-3 py-2 rounded-xl bg-[#0F3D5E] text-white text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Ad
+              </button>
+            </div>
+
+            {/* STATUS FILTER PILLS */}
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              {[
+                { id: 'all', label: `All (${listings.length})` },
+                { id: 'active', label: 'Active' },
+                { id: 'expiring', label: `Expiring ≤3d (${summary.expiringCount})` },
+                { id: 'expired', label: `Expired (${summary.expiredCount})` },
+                { id: 'paused', label: 'Paused/Blocked' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setAdFilter(f.id)}
+                  className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    adFilter === f.id
+                      ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                      : 'bg-white text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {/* LISTING CARDS (VISUAL EXPIRY MONITORING ONLY — NO RENEWAL SMS) */}
+            <div className="space-y-2.5">
+              {filteredListings.map((ad) => {
+                const badge = lifecycleBadge(ad);
+                return (
+                  <div key={ad.code} className="bg-white rounded-xl border border-slate-200 p-3 shadow-xs space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-800">
+                            {ad.code}
+                          </span>
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800">
+                            {CATEGORY_MAP[ad.category]?.shortLabel || ad.category}
+                          </span>
+                          {ad.pinned && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                              Pinned
+                            </span>
+                          )}
+                          <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${badge.cls}`}>
+                            {badge.text}
+                          </span>
+                        </div>
+                        <h3 className="text-xs font-bold text-slate-900 mt-1 leading-snug">{ad.title}</h3>
+                        <p className="text-[11px] text-slate-500">
+                          {ad.area} • {ad.priceLabel} • {ad.phone}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 bg-slate-50 rounded-lg px-2.5 py-1.5">
+                      <span className="flex items-center gap-1">
+                        <Calendar className="w-3 h-3" />
+                        Exp: <strong className="text-slate-700">{formatShortDate(ad.expiresAt)}</strong>
+                      </span>
+                      <span>
+                        {ad.planType} • Edits: {ad.editsUsed}/{CLARKHUB_CONFIG.pricing.freeEditsPerCycle}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => openGrantModal(ad)}
+                        className="col-span-2 py-1.5 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Clock className="w-3 h-3" />
+                        Grant / Extend
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditListing(ad)}
+                        className="py-1.5 px-2 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        Edit
+                      </button>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => togglePin(ad)}
+                          title="Toggle Top Pin"
+                          className={`flex-1 py-1.5 rounded-lg flex items-center justify-center border ${
+                            ad.pinned
+                              ? 'bg-amber-50 border-amber-300 text-amber-700'
+                              : 'bg-white border-slate-200 text-slate-500'
+                          }`}
+                        >
+                          <Pin className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => togglePause(ad)}
+                          title={ad.status === 'paused' ? 'Resume Ad' : 'Pause Ad'}
+                          className="flex-1 py-1.5 rounded-lg flex items-center justify-center bg-white border border-slate-200 text-slate-600"
+                        >
+                          {ad.status === 'paused' ? <Play className="w-3 h-3 text-emerald-600" /> : <Pause className="w-3 h-3" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {filteredListings.length === 0 && (
+                <div className="bg-white rounded-xl border border-slate-200 p-6 text-center text-xs text-slate-500">
+                  No listings match this filter.
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ==================== TAB 2: REPORTS & BLACKLIST ==================== */}
+        {tab === 'reports' && (
+          <>
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                <Flag className="w-3.5 h-3.5 text-red-600" />
+                Listing Reports ({pendingReportsCount} pending)
+              </h3>
+              <div className="flex gap-1">
+                {['Pending', 'All'].map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setReportFilter(f)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
+                      reportFilter === f ? 'bg-[#0B192C] text-white' : 'bg-white border border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {filteredReports.map((rep) => (
+                <div key={rep.id} className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-bold text-slate-700">
+                      {rep.id} • {rep.adCode}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        rep.status === 'Pending'
+                          ? 'bg-red-100 text-red-700'
+                          : rep.status === 'Paused'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {rep.status}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">{rep.adTitle}</p>
+                    <p className="text-[11px] font-semibold text-red-700 mt-0.5">{rep.reason}</p>
+                    {rep.note && <p className="text-[11px] text-slate-600 mt-0.5">{rep.note}</p>}
+                    <p className="text-[10px] text-slate-400 mt-1">Filed {rep.createdAt}</p>
+                  </div>
+
+                  {rep.status === 'Pending' && (
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => moderateReport(rep, 'pause')}
+                        className="py-1.5 px-2 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-semibold"
+                      >
+                        Pause Ad
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moderateReport(rep, 'dismiss')}
+                        className="py-1.5 px-2 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold"
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moderateReport(rep, 'block')}
+                        className="py-1.5 px-2 rounded-lg bg-red-600 text-white text-[11px] font-semibold"
+                      >
+                        Remove & Block
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {filteredReports.length === 0 && (
+                <div className="bg-white rounded-xl border border-slate-200 p-5 text-center text-xs text-slate-500">
+                  No reports in this queue.
+                </div>
+              )}
+            </div>
+
+            {/* PHONE BLACKLIST MANAGER */}
+            <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                <Ban className="w-3.5 h-3.5 text-red-600" />
+                Phone Number Blacklist ({blacklist.length})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Blocks repeat scammers from buying a new ₱100 slot without collecting government IDs.
+              </p>
+
+              <div className="space-y-1.5">
+                <input
+                  value={blockPhoneInput}
+                  onChange={(e) => setBlockPhoneInput(e.target.value)}
+                  placeholder="+639XX-XXX-XXXX"
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    value={blockReasonInput}
+                    onChange={(e) => setBlockReasonInput(e.target.value)}
+                    placeholder="Reason (e.g., Deposit scam)"
+                    className="flex-1 px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={addManualBlacklist}
+                    className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                  >
+                    Block
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                {blacklist.map((entry) => (
+                  <div
+                    key={entry.phone}
+                    className="flex items-center justify-between gap-2 bg-red-50/70 border border-red-100 rounded-lg px-2.5 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-mono font-bold text-red-900">{entry.phone}</p>
+                      <p className="text-[11px] text-red-700 truncate">{entry.reason} • {entry.blockedAt}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBlacklist((prev) => prev.filter((b) => b.phone !== entry.phone));
+                        notify(`Unblocked ${entry.phone}.`);
+                      }}
+                      className="shrink-0 text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 px-2 py-1 rounded-md"
+                    >
+                      Unblock
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ==================== TAB 3: FINANCIAL REPORT & LEDGER ==================== */}
+        {tab === 'financials' && (
+          <>
+            {/* KPI GRID */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Net Cash Collected</p>
+                <p className="text-lg font-extrabold text-emerald-700 mt-0.5">{formatPHP(summary.netCash)}</p>
+                <p className="text-[10px] text-slate-500">Voided: {formatPHP(summary.voidedTotal)}</p>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Projected Renewals</p>
+                <p className="text-lg font-extrabold text-[#0F3D5E] mt-0.5">{formatPHP(summary.projectedRenewals)}</p>
+                <p className="text-[10px] text-slate-500">
+                  {summary.expiringCount} expiring + {summary.expiredCount} expired
+                </p>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Active Slots</p>
+                <p className="text-sm font-bold text-slate-900 mt-0.5">
+                  {summary.activePaidCount} Paid • {summary.activeCompCount} Comp
+                </p>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                <p className="text-[10px] font-semibold uppercase text-slate-500">Free Comp Days</p>
+                <p className="text-sm font-bold text-amber-700 mt-0.5">{summary.freeCompDays} days</p>
+                <p className="text-[10px] text-slate-500">Excluded from cash</p>
+              </div>
+            </div>
+
+            {/* CATEGORY REVENUE SPLIT */}
+            <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-800">Cash by Category</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    exportLedgerToCSV(ledger);
+                    notify('Exported ledger CSV.');
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0F3D5E] text-white text-[11px] font-semibold"
+                >
+                  <Download className="w-3 h-3" />
+                  Export CSV
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {CATEGORIES.map((cat) => {
+                  const val = summary.byCategory[cat.id] || 0;
+                  const pct = summary.netCash > 0 ? Math.round((val / summary.netCash) * 100) : 0;
+                  return (
+                    <div key={cat.id} className="space-y-0.5">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-slate-600">{cat.label}</span>
+                        <span className="font-semibold text-slate-800">
+                          {formatPHP(val)} ({pct}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* TRANSACTION LEDGER */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-800">Transaction Ledger</h3>
+                <div className="flex gap-1">
+                  {['All', 'Paid', 'Free Comp', 'Void'].map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setLedgerFilter(f)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                        ledgerFilter === f ? 'bg-[#0B192C] text-white' : 'bg-white border border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredLedger.map((tx) => {
+                const linked = listings.find((l) => l.code === tx.adCode);
+                return (
+                  <div
+                    key={tx.id}
+                    className={`bg-white rounded-xl border p-3 space-y-1.5 ${
+                      tx.type === 'Void' ? 'border-slate-200 opacity-65' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono font-bold text-slate-700">
+                        {tx.id} • {tx.adCode}
+                      </span>
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                          tx.type === 'Paid'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : tx.type === 'Free Comp'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-600 line-through'
+                        }`}
+                      >
+                        {tx.type === 'Free Comp' ? '₱0 COMP' : formatPHP(tx.amountPHP)}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-900 truncate">{tx.adTitle}</p>
+                    <p className="text-[11px] text-slate-500">
+                      +{tx.daysAdded}d • {tx.date} • Ref: <span className="font-mono text-slate-700">{tx.refNumber}</span>
+                    </p>
+                    {tx.note && <p className="text-[11px] text-slate-500">{tx.note}</p>}
+
+                    <div className="flex gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setReceiptModal({ tx, listing: linked })}
+                        className="flex-1 py-1 px-2 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1"
+                      >
+                        <Receipt className="w-3 h-3" />
+                        Receipt
+                      </button>
+                      {tx.type !== 'Void' && (
+                        <button
+                          type="button"
+                          onClick={() => requestVoidTx(tx)}
+                          className="py-1 px-2.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-semibold"
+                        >
+                          Void
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* ==================== TAB 4: SYSTEM, GITHUB SYNC & BACKUP ==================== */}
+        {tab === 'system' && (
+          <>
+            {/* 1-TAP COPY LISTINGS JS FOR GITHUB */}
+            <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+              <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <FileText className="w-4 h-4 text-[#0F3D5E]" />
+                Publish to GitHub (`src/data/listings.js`)
+              </h3>
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Since GitHub Pages is static, copy the generated JS array below and paste it straight into{' '}
+                <code className="bg-slate-100 px-1 rounded">src/data/listings.js</code> on GitHub to make your edits live for everyone.
+              </p>
+              <button
+                type="button"
+                onClick={() => copyText(generateListingsJsSnippet(listings), 'Copied src/data/listings.js snippet!')}
+                className="w-full py-2 px-3 rounded-xl bg-[#0F3D5E] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                1-Tap Copy Listings JS Array
+              </button>
+            </div>
+
+            {/* JSON BACKUP & RESTORE */}
+            <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900">Full JSON Backup & Restore</h3>
+                <span className="text-[10px] text-slate-500">
+                  {lastBackup ? `Last: ${formatShortDate(lastBackup.slice(0, 10))}` : 'Never backed up'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportJSON}
+                  className="py-2 px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="py-2 px-3 rounded-xl bg-slate-100 text-slate-800 border border-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import JSON
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json"
+                  onChange={handleImportJSON}
+                  className="hidden"
+                />
+              </div>
+            </div>
+
+            {/* COMMUNITY BROADCAST BANNER CONTROL */}
+            {broadcast && setBroadcast && (
+              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <Megaphone className="w-3.5 h-3.5 text-amber-600" />
+                    Explore Broadcast Banner
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setBroadcast((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                      broadcast.enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {broadcast.enabled ? 'Live ON' : 'Hidden OFF'}
+                  </button>
+                </div>
+
+                <div className="flex gap-1.5">
+                  {['info', 'warning', 'urgent'].map((sev) => (
+                    <button
+                      key={sev}
+                      type="button"
+                      onClick={() => setBroadcast((prev) => ({ ...prev, severity: sev }))}
+                      className={`flex-1 py-1 rounded-lg text-[11px] font-semibold capitalize border ${
+                        broadcast.severity === sev
+                          ? 'bg-[#0B192C] text-white border-[#0B192C]'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {sev}
+                    </button>
+                  ))}
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={broadcast.text}
+                  onChange={(e) => setBroadcast((prev) => ({ ...prev, text: e.target.value }))}
+                  className="w-full p-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F3D5E]"
+                  placeholder="Enter PELCO II advisory, shuttle alert, or promo..."
+                />
+              </div>
+            )}
+
+            {/* RESET DEMO DATA */}
+            {onResetDemo && (
+              <div className="bg-white rounded-xl border border-red-200 p-3 flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-red-700">Reset Local Demo Data</p>
+                  <p className="text-[11px] text-slate-500">Restores default listings, ledger & reports.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmState({
+                      tone: 'red',
+                      title: 'Reset All Local Data?',
+                      summaryLines: [
+                        'This clears localStorage edits and restores initial sample files.',
+                        'Export a JSON backup first if you have real advertiser entries.',
+                      ],
+                      confirmLabel: 'Reset Demo Data',
+                      onConfirm: () => {
+                        onResetDemo();
+                        setConfirmState(null);
+                        notify('Demo data restored.');
+                      },
+                    })
+                  }
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-xs font-semibold flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* ==================== MODAL: GRANT / EXTEND ACCESS ==================== */}
+      {grantTarget && (
+        <div className="absolute inset-0 z-50 bg-slate-950/60 flex items-end justify-center p-2">
+          <div className="w-full bg-white rounded-2xl shadow-xl max-h-[88%] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#0B192C] text-white flex items-center justify-between">
+              <div className="min-w-0">
+                <p className="text-[11px] text-emerald-300 font-mono font-bold">{grantTarget.code}</p>
+                <h3 className="text-xs font-bold truncate">{grantTarget.title}</h3>
+              </div>
+              <button type="button" onClick={() => setGrantTarget(null)} className="p-1 text-slate-300">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              {/* PAID VS FREE COMP */}
+              <div className="grid grid-cols-2 gap-2">
+                {['Paid', 'Free Comp'].map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() =>
+                      setGrantForm((prev) => ({
+                        ...prev,
+                        type: mode,
+                        amountPHP: mode === 'Paid' ? CLARKHUB_CONFIG.pricing.standardMonthly : 0,
+                      }))
+                    }
+                    className={`py-2 rounded-xl font-bold border ${
+                      grantForm.type === mode
+                        ? mode === 'Paid'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-amber-500 text-slate-950 border-amber-500'
+                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {mode === 'Paid' ? 'Paid Renewal / Slot' : '₱0 Free Comp'}
+                  </button>
+                ))}
+              </div>
+
+              {/* QUICK DAYS + CUSTOM */}
+              <div className="space-y-1.5">
+                <label className="font-semibold text-slate-700">Days to Stack (+1 / +7 / +15 / +30 / Custom)</label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[1, 7, 15, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setGrantForm((prev) => ({ ...prev, days: d, customDays: '' }))}
+                      className={`py-1.5 rounded-lg font-bold border ${
+                        grantForm.customDays === '' && grantForm.days === d
+                          ? 'bg-[#0F3D5E] text-white border-[#0F3D5E]'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      +{d}d
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min="1"
+                  max="365"
+                  value={grantForm.customDays}
+                  onChange={(e) => setGrantForm((prev) => ({ ...prev, customDays: e.target.value }))}
+                  placeholder="Or enter custom days (e.g., 5, 10, 45)..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              {/* LIVE DATE STACK PREVIEW */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center justify-between">
+                <span className="text-slate-500">Current: {formatShortDate(grantTarget.expiresAt)}</span>
+                <span className="font-bold text-emerald-700">
+                  New: {formatShortDate(stackExpiryDate(grantTarget.expiresAt, effectiveGrantDays))}
+                </span>
+              </div>
+
+              {grantForm.type === 'Paid' && (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Amount (₱)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={grantForm.amountPHP}
+                        onChange={(e) => setGrantForm((prev) => ({ ...prev, amountPHP: e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Method</label>
+                      <select
+                        value={grantForm.method}
+                        onChange={(e) => setGrantForm((prev) => ({ ...prev, method: e.target.value }))}
+                        className="w-full px-2.5 py-2 border border-slate-200 rounded-xl bg-white"
+                      >
+                        <option>QR Ph / GCash</option>
+                        <option>Maya / Bank</option>
+                        <option>Cash</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Payment Reference # <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      value={grantForm.refNumber}
+                      onChange={(e) => setGrantForm((prev) => ({ ...prev, refNumber: e.target.value }))}
+                      placeholder="e.g., GC-889120 (test dup: GC-884910)"
+                      className={`w-full px-3 py-2 border rounded-xl font-mono ${
+                        duplicateRefDetected ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-200'
+                      }`}
+                    />
+                    {duplicateRefDetected && (
+                      <p className="text-[11px] font-semibold text-red-600 mt-1 flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Duplicate Ref # detected! Already logged in your ledger.
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <label className="flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={grantForm.pinAd}
+                  onChange={(e) => setGrantForm((prev) => ({ ...prev, pinAd: e.target.checked }))}
+                />
+                <span className="font-semibold text-amber-900">Pin listing to top of category (+₱50 add-on)</span>
+              </label>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Note / Reason (Optional)</label>
+                <input
+                  value={grantForm.note}
+                  onChange={(e) => setGrantForm((prev) => ({ ...prev, note: e.target.value }))}
+                  placeholder={grantForm.type === 'Paid' ? 'e.g., Dec renewal verified' : 'e.g., Founding trial / 1-day test'}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={duplicateRefDetected}
+                onClick={requestGrantConfirmation}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white font-bold"
+              >
+                Review & Confirm (+{effectiveGrantDays} Days)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: TAILORED CATEGORY EDITOR ==================== */}
+      {editorState && (
+        <div className="absolute inset-0 z-50 bg-slate-950/60 flex items-end justify-center p-2">
+          <div className="w-full bg-white rounded-2xl shadow-xl max-h-[90%] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#0B192C] text-white flex items-center justify-between">
+              <h3 className="text-xs font-bold">
+                {editorState.isNew ? `New Listing (${editorState.data.code})` : `Edit ${editorState.data.code}`}
+              </h3>
+              <button type="button" onClick={() => setEditorState(null)} className="p-1 text-slate-300">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Category</label>
+                  <select
+                    value={editorState.data.category}
+                    onChange={(e) => updateEditorField('category', e.target.value)}
+                    className="w-full px-2.5 py-2 border border-slate-200 rounded-xl bg-white"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Area</label>
+                  <select
+                    value={editorState.data.area}
+                    onChange={(e) => updateEditorField('area', e.target.value)}
+                    className="w-full px-2.5 py-2 border border-slate-200 rounded-xl bg-white"
+                  >
+                    {AREAS.filter((a) => a !== 'All Areas').map((area) => (
+                      <option key={area} value={area}>
+                        {area}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ad Title</label>
+                <input
+                  value={editorState.data.title}
+                  onChange={(e) => updateEditorField('title', e.target.value)}
+                  placeholder="e.g., MT Dorm — Aircon Bedspace"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Seller Name</label>
+                  <input
+                    value={editorState.data.sellerName}
+                    onChange={(e) => updateEditorField('sellerName', e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Public Mobile #</label>
+                  <input
+                    value={editorState.data.phone}
+                    onChange={(e) => updateEditorField('phone', e.target.value)}
+                    placeholder="+639..."
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Contact Pref</label>
+                  <select
+                    value={editorState.data.contactPref}
+                    onChange={(e) => updateEditorField('contactPref', e.target.value)}
+                    className="w-full px-2.5 py-2 border border-slate-200 rounded-xl bg-white"
+                  >
+                    <option>Call & SMS</option>
+                    <option>SMS Only</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Edits Used (of 3)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="9"
+                    value={editorState.data.editsUsed}
+                    onChange={(e) => updateEditorField('editsUsed', e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Landmark</label>
+                <input
+                  value={editorState.data.landmark}
+                  onChange={(e) => updateEditorField('landmark', e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Short Description</label>
+                <textarea
+                  rows={2}
+                  value={editorState.data.description}
+                  onChange={(e) => updateEditorField('description', e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              {/* --- CATEGORY-SPECIFIC TAILORED FIELDS --- */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+                <p className="text-[11px] font-bold uppercase text-[#0F3D5E]">
+                  Tailored {CATEGORY_MAP[editorState.data.category]?.label} Details
+                </p>
+
+                {/* RENTALS: MULTI-ROOM TYPES */}
+                {editorState.data.category === 'rentals' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={editorState.data.rental.billsSetup}
+                        onChange={(e) => updateCategorySub('rental', { billsSetup: e.target.value })}
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option>All-In / Free Bills</option>
+                        <option>Own Submeter / Excl. Bills</option>
+                      </select>
+                      <input
+                        type="number"
+                        value={editorState.data.rental.utilityDeposit}
+                        onChange={(e) => updateCategorySub('rental', { utilityDeposit: Number(e.target.value) || 0 })}
+                        placeholder="Utility Dep (₱)"
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-700">Room Types & Slots</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCategorySub('rental', {
+                              roomTypes: [
+                                ...editorState.data.rental.roomTypes,
+                                { id: `r-${Date.now()}`, name: 'New Room Type', price: 4500, slots: 1, status: 'Available' },
+                              ],
+                            })
+                          }
+                          className="text-[11px] font-bold text-[#0F3D5E]"
+                        >
+                          + Add Room
+                        </button>
+                      </div>
+                      {editorState.data.rental.roomTypes.map((rm, idx) => (
+                        <div key={rm.id || idx} className="grid grid-cols-12 gap-1 items-center">
+                          <input
+                            value={rm.name}
+                            onChange={(e) => {
+                              const next = [...editorState.data.rental.roomTypes];
+                              next[idx] = { ...rm, name: e.target.value };
+                              updateCategorySub('rental', { roomTypes: next });
+                            }}
+                            placeholder="Room name"
+                            className="col-span-5 px-2 py-1 border border-slate-200 rounded bg-white"
+                          />
+                          <input
+                            type="number"
+                            value={rm.price}
+                            onChange={(e) => {
+                              const next = [...editorState.data.rental.roomTypes];
+                              next[idx] = { ...rm, price: Number(e.target.value) || 0 };
+                              updateCategorySub('rental', { roomTypes: next });
+                            }}
+                            placeholder="₱/mo"
+                            className="col-span-3 px-2 py-1 border border-slate-200 rounded bg-white"
+                          />
+                          <input
+                            type="number"
+                            value={rm.slots}
+                            onChange={(e) => {
+                              const slots = Number(e.target.value) || 0;
+                              const next = [...editorState.data.rental.roomTypes];
+                              next[idx] = { ...rm, slots, status: slots === 0 ? 'Full' : slots <= 2 ? 'Few Slots' : 'Available' };
+                              updateCategorySub('rental', { roomTypes: next });
+                            }}
+                            placeholder="Slots"
+                            className="col-span-2 px-1.5 py-1 border border-slate-200 rounded bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateCategorySub('rental', {
+                                roomTypes: editorState.data.rental.roomTypes.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="col-span-2 flex justify-center text-red-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {/* LAUNDRY */}
+                {editorState.data.category === 'laundry' && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="number"
+                        value={editorState.data.laundry.ratePerLoad}
+                        onChange={(e) => updateCategorySub('laundry', { ratePerLoad: Number(e.target.value) || 0 })}
+                        placeholder="₱/load"
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                      <input
+                        type="number"
+                        value={editorState.data.laundry.kgPerLoad}
+                        onChange={(e) => updateCategorySub('laundry', { kgPerLoad: Number(e.target.value) || 7 })}
+                        placeholder="kg/load"
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                      <input
+                        type="number"
+                        value={editorState.data.laundry.comforterRate}
+                        onChange={(e) => updateCategorySub('laundry', { comforterRate: Number(e.target.value) || 0 })}
+                        placeholder="Comforter ₱"
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={editorState.data.laundry.shopStatus}
+                        onChange={(e) => updateCategorySub('laundry', { shopStatus: e.target.value })}
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option>Accepting Loads</option>
+                        <option>Busy Today</option>
+                        <option>Closed</option>
+                      </select>
+                      <input
+                        value={editorState.data.laundry.turnaround}
+                        onChange={(e) => updateCategorySub('laundry', { turnaround: e.target.value })}
+                        placeholder="Turnaround"
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* SERVICES (PLUMBING / AIRCON / TRADES) */}
+                {editorState.data.category === 'services' && (
+                  <div className="space-y-2">
+                    <input
+                      value={editorState.data.service.tradeType}
+                      onChange={(e) => updateCategorySub('service', { tradeType: e.target.value })}
+                      placeholder="Trade (e.g., Plumbing & Aircon)"
+                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
+                    />
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">Service Rate List</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCategorySub('service', {
+                            rateList: [...editorState.data.service.rateList, { id: `s-${Date.now()}`, name: 'New Job', price: 400 }],
+                          })
+                        }
+                        className="text-[11px] font-bold text-[#0F3D5E]"
+                      >
+                        + Add Job
+                      </button>
+                    </div>
+                    {editorState.data.service.rateList.map((job, idx) => (
+                      <div key={job.id || idx} className="grid grid-cols-12 gap-1 items-center">
+                        <input
+                          value={job.name}
+                          onChange={(e) => {
+                            const next = [...editorState.data.service.rateList];
+                            next[idx] = { ...job, name: e.target.value };
+                            updateCategorySub('service', { rateList: next });
+                          }}
+                          className="col-span-7 px-2 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <input
+                          type="number"
+                          value={job.price}
+                          onChange={(e) => {
+                            const next = [...editorState.data.service.rateList];
+                            next[idx] = { ...job, price: Number(e.target.value) || 0 };
+                            updateCategorySub('service', { rateList: next });
+                          }}
+                          className="col-span-3 px-2 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCategorySub('service', {
+                              rateList: editorState.data.service.rateList.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="col-span-2 flex justify-center text-red-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* WI-FI & FIBER */}
+                {editorState.data.category === 'wifi' && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={editorState.data.wifi.provider}
+                        onChange={(e) => updateCategorySub('wifi', { provider: e.target.value })}
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      >
+                        <option>Converge</option>
+                        <option>PLDT</option>
+                        <option>Globe</option>
+                        <option>Other</option>
+                      </select>
+                      <input
+                        value={editorState.data.wifi.installPromo}
+                        onChange={(e) => updateCategorySub('wifi', { installPromo: e.target.value })}
+                        placeholder="Install promo"
+                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">Featured Plans</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCategorySub('wifi', {
+                            plans: [
+                              ...editorState.data.wifi.plans,
+                              { id: `w-${Date.now()}`, name: 'Fiber Plan', speed: '150 Mbps', price: 1500, note: 'Unli' },
+                            ],
+                          })
+                        }
+                        className="text-[11px] font-bold text-[#0F3D5E]"
+                      >
+                        + Add Plan
+                      </button>
+                    </div>
+                    {editorState.data.wifi.plans.map((pl, idx) => (
+                      <div key={pl.id || idx} className="grid grid-cols-12 gap-1 items-center">
+                        <input
+                          value={pl.name}
+                          onChange={(e) => {
+                            const next = [...editorState.data.wifi.plans];
+                            next[idx] = { ...pl, name: e.target.value };
+                            updateCategorySub('wifi', { plans: next });
+                          }}
+                          placeholder="Plan"
+                          className="col-span-5 px-2 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <input
+                          value={pl.speed}
+                          onChange={(e) => {
+                            const next = [...editorState.data.wifi.plans];
+                            next[idx] = { ...pl, speed: e.target.value };
+                            updateCategorySub('wifi', { plans: next });
+                          }}
+                          placeholder="Mbps"
+                          className="col-span-3 px-1.5 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <input
+                          type="number"
+                          value={pl.price}
+                          onChange={(e) => {
+                            const next = [...editorState.data.wifi.plans];
+                            next[idx] = { ...pl, price: Number(e.target.value) || 0 };
+                            updateCategorySub('wifi', { plans: next });
+                          }}
+                          placeholder="₱"
+                          className="col-span-2 px-1.5 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCategorySub('wifi', {
+                              plans: editorState.data.wifi.plans.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="col-span-2 flex justify-center text-red-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* FOOD & MENUS */}
+                {editorState.data.category === 'food' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <input
+                        value={editorState.data.food.shift}
+                        onChange={(e) => updateCategorySub('food', { shift: e.target.value })}
+                        placeholder="Operating shift"
+                        className="flex-1 px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => updateCategorySub('food', { isOpen: !editorState.data.food.isOpen })}
+                        className={`px-2.5 py-1.5 rounded-lg font-bold ${
+                          editorState.data.food.isOpen ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {editorState.data.food.isOpen ? 'Open' : 'Closed'}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-700">Menu Items</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCategorySub('food', {
+                            menu: [...editorState.data.food.menu, { id: `f-${Date.now()}`, name: 'New Meal', price: 100, available: true }],
+                          })
+                        }
+                        className="text-[11px] font-bold text-[#0F3D5E]"
+                      >
+                        + Add Meal
+                      </button>
+                    </div>
+                    {editorState.data.food.menu.map((item, idx) => (
+                      <div key={item.id || idx} className="grid grid-cols-12 gap-1 items-center">
+                        <input
+                          value={item.name}
+                          onChange={(e) => {
+                            const next = [...editorState.data.food.menu];
+                            next[idx] = { ...item, name: e.target.value };
+                            updateCategorySub('food', { menu: next });
+                          }}
+                          className="col-span-7 px-2 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <input
+                          type="number"
+                          value={item.price}
+                          onChange={(e) => {
+                            const next = [...editorState.data.food.menu];
+                            next[idx] = { ...item, price: Number(e.target.value) || 0 };
+                            updateCategorySub('food', { menu: next });
+                          }}
+                          className="col-span-3 px-2 py-1 border border-slate-200 rounded bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCategorySub('food', {
+                              menu: editorState.data.food.menu.filter((_, i) => i !== idx),
+                            })
+                          }
+                          className="col-span-2 flex justify-center text-red-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* MARKETPLACE */}
+                {editorState.data.category === 'market' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="number"
+                      value={editorState.data.price}
+                      onChange={(e) => updateEditorField('price', Number(e.target.value) || 0)}
+                      placeholder="Price (₱)"
+                      className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                    />
+                    <select
+                      value={editorState.data.market.condition}
+                      onChange={(e) => updateCategorySub('market', { condition: e.target.value })}
+                      className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option>Brand New</option>
+                      <option>Like New</option>
+                      <option>Good - Used</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={saveEditorListing}
+                className="w-full py-2.5 rounded-xl bg-[#0F3D5E] text-white font-bold flex items-center justify-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                {editorState.isNew ? 'Save New Listing' : 'Save Listing Changes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: PAYMENT ACKNOWLEDGMENT RECEIPT ==================== */}
+      {receiptModal && (
+        <div className="absolute inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full bg-white rounded-2xl shadow-xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                Payment Acknowledgment
+              </h3>
+              <button type="button" onClick={() => setReceiptModal(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="text-[11px] font-mono bg-slate-50 border border-slate-200 rounded-xl p-3 whitespace-pre-wrap text-slate-800">
+              {buildPaymentReceiptText(receiptModal.tx, receiptModal.listing)}
+            </pre>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(buildPaymentReceiptText(receiptModal.tx, receiptModal.listing), 'Receipt copied!')
+                }
+                className="py-2 rounded-xl bg-[#0F3D5E] text-white text-xs font-semibold flex items-center justify-center gap-1"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiptModal(null)}
+                className="py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: MANDATORY CONFIRMATION POP-UP ==================== */}
+      {confirmState && (
+        <div className="absolute inset-0 z-[60] bg-slate-950/70 flex items-center justify-center p-4">
+          <div className="w-full bg-white rounded-2xl shadow-2xl p-4 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">{confirmState.title}</h3>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1">
+              {confirmState.summaryLines.map((line, i) => (
+                <p key={i} className="text-xs text-slate-700">
+                  {line}
+                </p>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmState(null)}
+                className="py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmState.onConfirm}
+                className={`py-2 rounded-xl text-white text-xs font-bold ${
+                  confirmState.tone === 'red'
+                    ? 'bg-red-600'
+                    : confirmState.tone === 'amber'
+                    ? 'bg-amber-600'
+                    : 'bg-emerald-600'
+                }`}
+              >
+                {confirmState.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
