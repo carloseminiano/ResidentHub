@@ -31,7 +31,8 @@ import {
   safeLoadStorage,
   safeSaveStorage,
 } from './utils/helpers';
-import ExploreTab from './components/ExploreTab';
+// Matches src/components/ExploreTabs.jsx (change to './components/ExploreTab' if you rename the file)
+import ExploreTab from './components/ExploreTabs';
 import AdvertiseTab from './components/AdvertiseTab';
 import LocalHubTab from './components/LocalHubTab';
 import AdminHub from './components/AdminHub';
@@ -42,31 +43,39 @@ import {
   PrivacyTakedownModal,
 } from './components/ListingModals';
 
-const SEED_SIG_KEY = 'clarkhub_v82_seed_sig';
+const SEED_SIG_KEYS = {
+  listings: 'clarkhub_v82_listings_sig',
+  hotlines: 'clarkhub_v82_hotlines_sig',
+  broadcast: 'clarkhub_v82_broadcast_sig',
+};
 const HOTLINE_UPVOTES_KEY = 'clarkhub_v82_hotline_upvotes';
 const CATEGORY_LABELS = Object.fromEntries(CATEGORIES.map((c) => [c.id, c.shortLabel]));
 
 /**
- * Generates a lightweight fingerprint of src/data/listings.js.
- * When you push updated ads to GitHub, returning visitors automatically receive fresh listings
- * without wiping their Saved bookmarks or hotline upvotes.
+ * Generates a lightweight FNV-1a hash of a full seed dataset.
+ * Any edit pushed to GitHub (titles, menus, room slots, hotlines, or broadcast)
+ * automatically refreshes returning visitors without wiping their Saved bookmarks.
  */
-function computeSeedSignature(list = []) {
-  return list
-    .map((ad) => `${ad.code}:${ad.expiresAt}:${ad.status}:${ad.price}:${ad.pinned ? 1 : 0}:${ad.editsUsed || 0}`)
-    .join('|');
+function hashSeed(data) {
+  const str = JSON.stringify(data);
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
-function loadSyncedListings() {
-  const currentSig = computeSeedSignature(INITIAL_LISTINGS);
-  const savedSig = safeLoadStorage(SEED_SIG_KEY, null);
+function loadSyncedStorage(storageKey, sigKey, initialData) {
+  const currentSig = hashSeed(initialData);
+  const savedSig = safeLoadStorage(sigKey, null);
 
   if (savedSig !== currentSig) {
-    safeSaveStorage(SEED_SIG_KEY, currentSig);
-    safeSaveStorage(STORAGE_KEYS.listings, INITIAL_LISTINGS);
-    return INITIAL_LISTINGS;
+    safeSaveStorage(sigKey, currentSig);
+    safeSaveStorage(storageKey, initialData);
+    return initialData;
   }
-  return safeLoadStorage(STORAGE_KEYS.listings, INITIAL_LISTINGS);
+  return safeLoadStorage(storageKey, initialData);
 }
 
 export default function App() {
@@ -74,15 +83,19 @@ export default function App() {
   const [advertisePresetCat, setAdvertisePresetCat] = useState('rentals');
 
   // --- PERSISTENT APP STATE ---
-  const [listings, setListings] = useState(loadSyncedListings);
+  const [listings, setListings] = useState(() =>
+    loadSyncedStorage(STORAGE_KEYS.listings, SEED_SIG_KEYS.listings, INITIAL_LISTINGS)
+  );
   const [ledger, setLedger] = useState(() => safeLoadStorage(STORAGE_KEYS.ledger, INITIAL_LEDGER));
   const [reports, setReports] = useState(() => safeLoadStorage(STORAGE_KEYS.reports, INITIAL_REPORTS));
   const [blacklist, setBlacklist] = useState(() => safeLoadStorage(STORAGE_KEYS.blacklist, INITIAL_BLACKLIST));
-  const [savedIds, setSavedIds] = useState(() => safeLoadStorage(STORAGE_KEYS.saved, ['CH-101']));
-  const [hotlines, setHotlines] = useState(() => safeLoadStorage(STORAGE_KEYS.hotlines, INITIAL_HOTLINES));
+  const [savedIds, setSavedIds] = useState(() => safeLoadStorage(STORAGE_KEYS.saved, []));
+  const [hotlines, setHotlines] = useState(() =>
+    loadSyncedStorage(STORAGE_KEYS.hotlines, SEED_SIG_KEYS.hotlines, INITIAL_HOTLINES)
+  );
   const [upvotedHotlineIds, setUpvotedHotlineIds] = useState(() => safeLoadStorage(HOTLINE_UPVOTES_KEY, []));
   const [broadcast, setBroadcast] = useState(() =>
-    safeLoadStorage(STORAGE_KEYS.broadcast, CLARKHUB_CONFIG.initialBroadcast)
+    loadSyncedStorage(STORAGE_KEYS.broadcast, SEED_SIG_KEYS.broadcast, CLARKHUB_CONFIG.initialBroadcast)
   );
   const [lastBackup, setLastBackup] = useState(() => safeLoadStorage(STORAGE_KEYS.lastBackup, null));
 
@@ -98,7 +111,7 @@ export default function App() {
   const [reportTarget, setReportTarget] = useState(null);
   const [privacyContext, setPrivacyContext] = useState(null); // null (closed) | { listing: obj|null }
 
-  // --- STEALTH ADMIN PIN GATE (NO 5-TAP OR ?admin=1) ---
+  // --- STEALTH ADMIN PIN GATE ---
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
@@ -117,6 +130,13 @@ export default function App() {
   useEffect(() => safeSaveStorage(HOTLINE_UPVOTES_KEY, upvotedHotlineIds), [upvotedHotlineIds]);
   useEffect(() => safeSaveStorage(STORAGE_KEYS.broadcast, broadcast), [broadcast]);
   useEffect(() => safeSaveStorage(STORAGE_KEYS.lastBackup, lastBackup), [lastBackup]);
+
+  // Cleanup toast timer on unmount
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const notify = (msg) => {
     setToast(msg);
@@ -269,7 +289,9 @@ export default function App() {
     setHotlines(INITIAL_HOTLINES);
     setBroadcast(CLARKHUB_CONFIG.initialBroadcast);
     setBroadcastDismissed(false);
-    safeSaveStorage(SEED_SIG_KEY, computeSeedSignature(INITIAL_LISTINGS));
+    safeSaveStorage(SEED_SIG_KEYS.listings, hashSeed(INITIAL_LISTINGS));
+    safeSaveStorage(SEED_SIG_KEYS.hotlines, hashSeed(INITIAL_HOTLINES));
+    safeSaveStorage(SEED_SIG_KEYS.broadcast, hashSeed(CLARKHUB_CONFIG.initialBroadcast));
   };
 
   // Keep selectedListing live if Admin edits it while previewing
@@ -497,7 +519,7 @@ export default function App() {
         <nav className="shrink-0 bg-white border-t border-slate-200 px-2 py-1.5 grid grid-cols-4 gap-1 z-20">
           {[
             { id: 'explore', label: 'Explore', icon: Compass },
-            { id: 'saved', label: 'Saved', icon: Heart, badge: savedEntries.length > 0 ? savedEntries.length : null },
+            { id: 'saved', label: 'Saved', icon: Heart, badge: activeSavedCount > 0 ? activeSavedCount : null },
             { id: 'advertise', label: 'Advertise', icon: Megaphone, highlight: true },
             { id: 'localhub', label: 'Local Hub', icon: PhoneCall },
           ].map((nav) => {
@@ -585,7 +607,7 @@ export default function App() {
                   </div>
                   <div>
                     <h3 className="text-xs font-extrabold text-slate-900">Operator Access</h3>
-                    <p className="text-[10px] text-slate-500">Enter 4-digit PIN to continue</p>
+                    <p className="text-[10px] text-slate-500">Enter operator PIN to continue</p>
                   </div>
                 </div>
                 <button
@@ -599,16 +621,16 @@ export default function App() {
 
               <input
                 type="password"
-                inputMode="numeric"
                 autoFocus
-                maxLength={8}
+                autoComplete="off"
+                maxLength={20}
                 value={pinInput}
                 onChange={(e) => {
                   setPinInput(e.target.value);
                   if (pinError) setPinError('');
                 }}
                 placeholder="Enter PIN"
-                className="w-full text-center tracking-[0.35em] text-base font-bold py-2.5 px-3 border border-slate-300 rounded-xl focus:outline-none focus:border-[#0B192C]"
+                className="w-full text-center tracking-[0.25em] text-base font-bold py-2.5 px-3 border border-slate-300 rounded-xl focus:outline-none focus:border-[#0B192C]"
               />
 
               {pinError && <p className="text-[11px] font-semibold text-red-600 text-center">{pinError}</p>}
