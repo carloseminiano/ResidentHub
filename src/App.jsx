@@ -133,6 +133,61 @@ export default function App() {
   useEffect(() => safeSaveStorage(STORAGE_KEYS.broadcast, broadcast), [broadcast]);
   useEffect(() => safeSaveStorage(STORAGE_KEYS.lastBackup, lastBackup), [lastBackup]);
 
+  // Fetch live listings from Supabase on initial load (and seed if empty)
+  useEffect(() => {
+    async function loadCloudListings() {
+      const { data, error } = await supabase.from('listings').select('data');
+      if (error) {
+        console.error('Supabase load error:', error);
+        return;
+      }
+      if (data && data.length > 0) {
+        setListingsState(data.map((row) => row.data));
+      } else if (INITIAL_LISTINGS.length > 0) {
+        const rows = INITIAL_LISTINGS.map((item) => ({ code: item.code, data: item }));
+        await supabase.from('listings').upsert(rows);
+      }
+    }
+    loadCloudListings();
+  }, []);
+
+  // Wrapper around setListings so any post, edit, or delete syncs to Supabase for all visitors
+  const setListings = (updater) => {
+    setListingsState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+
+      const upsertRows = next
+        .filter((item) => {
+          const oldItem = prev.find((p) => p.code === item.code);
+          return !oldItem || JSON.stringify(oldItem) !== JSON.stringify(item);
+        })
+        .map((item) => ({
+          code: item.code,
+          data: item,
+          updated_at: new Date().toISOString(),
+        }));
+
+      if (upsertRows.length > 0) {
+        supabase.from('listings').upsert(upsertRows).then(({ error }) => {
+          if (error) console.error('Supabase sync error:', error);
+        });
+      }
+
+      const nextCodes = new Set(next.map((item) => item.code));
+      const deletedCodes = prev
+        .filter((item) => !nextCodes.has(item.code))
+        .map((item) => item.code);
+
+      if (deletedCodes.length > 0) {
+        supabase.from('listings').delete().in('code', deletedCodes).then(({ error }) => {
+          if (error) console.error('Supabase delete error:', error);
+        });
+      }
+
+      return next;
+    });
+  };
+
   // Cleanup toast timer on unmount
   useEffect(() => {
     return () => {
