@@ -133,7 +133,7 @@ export default function App() {
   useEffect(() => safeSaveStorage(STORAGE_KEYS.broadcast, broadcast), [broadcast]);
   useEffect(() => safeSaveStorage(STORAGE_KEYS.lastBackup, lastBackup), [lastBackup]);
 
-  // Fetch live listings from Supabase on initial load (and seed if empty)
+    // Fetch live listings from Supabase on initial load + listen for instant updates
   useEffect(() => {
     async function loadCloudListings() {
       const { data, error } = await supabase.from('listings').select('data');
@@ -149,7 +149,35 @@ export default function App() {
       }
     }
     loadCloudListings();
+
+    // Instant live listener for any add, edit, or delete from other devices
+    const channel = supabase
+      .channel('public:listings')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'listings' },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const updatedListing = payload.new.data;
+            setListingsState((prev) => {
+              const exists = prev.some((l) => l.code === updatedListing.code);
+              return exists
+                ? prev.map((l) => (l.code === updatedListing.code ? updatedListing : l))
+                : [updatedListing, ...prev];
+            });
+          } else if (payload.eventType === 'DELETE') {
+            const deletedCode = payload.old.code;
+            setListingsState((prev) => prev.filter((l) => l.code !== deletedCode));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, []);
+
 
   // Wrapper around setListings so any post, edit, or delete syncs to Supabase for all visitors
   const setListings = (updater) => {
