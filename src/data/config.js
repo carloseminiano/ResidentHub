@@ -5,8 +5,9 @@ export const CLARKHUB_CONFIG = {
   subtitle: 'Clark • Mabalacat • Angeles',
   version: '8.2',
   // Change these before sharing publicly
-  adminPin: '2026',
-  adminPhone: '+639170000000',
+  adminSearchCommand: '::admin',
+  adminPin: '1115!@',
+  adminPhone: '+639772807085',
   adminEmail: 'clarkhub.pampanga@gmail.com',
   qrPhAccountName: 'ClarkHub Pampanga (QR Ph / GCash)',
   pricing: {
