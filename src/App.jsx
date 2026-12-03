@@ -141,12 +141,10 @@ export default function App() {
         console.error('Supabase load error:', error);
         return;
       }
-      if (data && data.length > 0) {
+      if (data) {
         setListingsState(data.map((row) => row.data));
-      } else if (INITIAL_LISTINGS.length > 0) {
-        const rows = INITIAL_LISTINGS.map((item) => ({ code: item.code, data: item }));
-        await supabase.from('listings').upsert(rows);
       }
+
     }
     loadCloudListings();
 
