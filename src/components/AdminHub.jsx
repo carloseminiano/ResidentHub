@@ -45,6 +45,22 @@ import {
 
 const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.id, c]));
 
+// Mobile-friendly numeric sanitizers: allow clearing to '' and typing over '0' cleanly
+const cleanDigits = (val) => String(val ?? '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+const toDigitsString = (val) =>
+  val === '' || val === null || val === undefined ? '' : cleanDigits(val);
+
+function buildMoveInLabel(advMonths, depMonths, utilDep) {
+  const adv = Number(advMonths) || 0;
+  const dep = Number(depMonths) || 0;
+  const util = Number(utilDep) || 0;
+  const parts = [];
+  if (adv > 0) parts.push(`${adv} Mo Advance`);
+  if (dep > 0) parts.push(`${dep} Mo Deposit`);
+  if (util > 0) parts.push(`₱${util.toLocaleString()} Utility Dep`);
+  return parts.length > 0 ? parts.join(' + ') : 'No Advance / Deposit';
+}
+
 function createEmptyListing(existingListings = []) {
   const nextNum =
     existingListings.reduce((max, item) => {
@@ -59,14 +75,14 @@ function createEmptyListing(existingListings = []) {
     title: '',
     area: AREAS[1] || 'Mabiga',
     landmark: '',
-    price: 4000,
+    price: '4000',
     priceLabel: '₱4,000/mo',
     pinned: false,
     planType: 'Paid',
     status: 'active',
     publishedAt: today,
     expiresAt: stackExpiryDate(today, 30),
-    editsUsed: 0,
+    editsUsed: '0',
     sellerName: '',
     phone: '+639',
     contactPref: 'Call & SMS',
@@ -74,19 +90,19 @@ function createEmptyListing(existingListings = []) {
     description: '',
     rental: {
       billsSetup: 'All-In / Free Bills',
-      moveInAdvanceMonths: 1,
-      moveInDepositMonths: 1,
-      utilityDeposit: 0,
+      moveInAdvanceMonths: '1',
+      moveInDepositMonths: '1',
+      utilityDeposit: '0',
       moveInLabel: '1 Mo Advance + 1 Mo Deposit',
       amenities: ['24/7 No Curfew', 'Aircon', 'Fiber Wi-Fi'],
       roomTypes: [
-        { id: 'r1', name: 'Bedspace / Standard Room', price: 4000, slots: 2, status: 'Available' },
+        { id: 'r1', name: 'Bedspace / Standard Room', price: '4000', slots: '2', status: 'Available' },
       ],
     },
     laundry: {
-      ratePerLoad: 160,
-      kgPerLoad: 7,
-      comforterRate: 180,
+      ratePerLoad: '160',
+      kgPerLoad: '7',
+      comforterRate: '180',
       shopStatus: 'Accepting Loads',
       turnaround: 'Same-Day / 24 Hrs',
       pickupAvailable: true,
@@ -98,20 +114,20 @@ function createEmptyListing(existingListings = []) {
       homeService: true,
       sameDayAvailable: true,
       coveredAreas: ['Mabiga', 'Dau', 'Balibago'],
-      rateList: [{ id: 's1', name: 'Basic Inspection / Leak Fix', price: 350 }],
+      rateList: [{ id: 's1', name: 'Basic Inspection / Leak Fix', price: '350' }],
     },
     wifi: {
       provider: 'Converge',
       installPromo: 'Free Modem + Fast Kabit (Port Check First)',
       slotsAvailable: true,
       coveredBarangays: ['Mabiga', 'Dau', 'Balibago'],
-      plans: [{ id: 'w1', name: 'Fiber Plan 1500', speed: '200 Mbps', price: 1500, note: 'Unli Fiber' }],
+      plans: [{ id: 'w1', name: 'Fiber Plan 1500', speed: '200 Mbps', price: '1500', note: 'Unli Fiber' }],
     },
     food: {
       shift: 'Graveyard Friendly (6PM–6AM)',
       isOpen: true,
       deliveryOptions: ['Maxim / Grab Ready', 'Pickup'],
-      menu: [{ id: 'f1', name: 'Silog Meal', price: 100, available: true }],
+      menu: [{ id: 'f1', name: 'Silog Meal', price: '100', available: true }],
     },
     market: {
       condition: 'Like New',
@@ -123,14 +139,68 @@ function createEmptyListing(existingListings = []) {
 
 function hydrateListingForEdit(listing) {
   const base = createEmptyListing([]);
+  const adv = toDigitsString(listing.rental?.moveInAdvanceMonths ?? base.rental.moveInAdvanceMonths);
+  const dep = toDigitsString(listing.rental?.moveInDepositMonths ?? base.rental.moveInDepositMonths);
+  const util = toDigitsString(listing.rental?.utilityDeposit ?? base.rental.utilityDeposit);
+
   return {
     ...base,
     ...listing,
-    rental: { ...base.rental, ...(listing.rental || {}), roomTypes: listing.rental?.roomTypes ? listing.rental.roomTypes.map((r) => ({ ...r })) : base.rental.roomTypes },
-    laundry: { ...base.laundry, ...(listing.laundry || {}), services: [...(listing.laundry?.services || base.laundry.services)] },
-    service: { ...base.service, ...(listing.service || {}), rateList: listing.service?.rateList ? listing.service.rateList.map((r) => ({ ...r })) : base.service.rateList },
-    wifi: { ...base.wifi, ...(listing.wifi || {}), plans: listing.wifi?.plans ? listing.wifi.plans.map((p) => ({ ...p })) : base.wifi.plans },
-    food: { ...base.food, ...(listing.food || {}), menu: listing.food?.menu ? listing.food.menu.map((m) => ({ ...m })) : base.food.menu },
+    price: toDigitsString(listing.price ?? base.price),
+    editsUsed: toDigitsString(listing.editsUsed ?? 0),
+    rental: {
+      ...base.rental,
+      ...(listing.rental || {}),
+      moveInAdvanceMonths: adv,
+      moveInDepositMonths: dep,
+      utilityDeposit: util,
+      moveInLabel: listing.rental?.moveInLabel || buildMoveInLabel(adv, dep, util),
+      roomTypes: listing.rental?.roomTypes
+        ? listing.rental.roomTypes.map((r) => ({
+            ...r,
+            price: toDigitsString(r.price),
+            slots: toDigitsString(r.slots),
+          }))
+        : base.rental.roomTypes,
+    },
+    laundry: {
+      ...base.laundry,
+      ...(listing.laundry || {}),
+      ratePerLoad: toDigitsString(listing.laundry?.ratePerLoad ?? base.laundry.ratePerLoad),
+      kgPerLoad: toDigitsString(listing.laundry?.kgPerLoad ?? base.laundry.kgPerLoad),
+      comforterRate: toDigitsString(listing.laundry?.comforterRate ?? base.laundry.comforterRate),
+      services: [...(listing.laundry?.services || base.laundry.services)],
+    },
+    service: {
+      ...base.service,
+      ...(listing.service || {}),
+      rateList: listing.service?.rateList
+        ? listing.service.rateList.map((r) => ({
+            ...r,
+            price: toDigitsString(r.price),
+          }))
+        : base.service.rateList,
+    },
+    wifi: {
+      ...base.wifi,
+      ...(listing.wifi || {}),
+      plans: listing.wifi?.plans
+        ? listing.wifi.plans.map((p) => ({
+            ...p,
+            price: toDigitsString(p.price),
+          }))
+        : base.wifi.plans,
+    },
+    food: {
+      ...base.food,
+      ...(listing.food || {}),
+      menu: listing.food?.menu
+        ? listing.food.menu.map((m) => ({
+            ...m,
+            price: toDigitsString(m.price),
+          }))
+        : base.food.menu,
+    },
     market: { ...base.market, ...(listing.market || {}) },
   };
 }
@@ -166,7 +236,7 @@ export default function AdminHub({
     type: 'Paid', // 'Paid' | 'Free Comp'
     days: 30,
     customDays: '',
-    amountPHP: CLARKHUB_CONFIG.pricing.standardMonthly,
+    amountPHP: String(CLARKHUB_CONFIG.pricing.standardMonthly),
     method: 'QR Ph / GCash',
     refNumber: '',
     pinAd: false,
@@ -256,7 +326,7 @@ export default function AdminHub({
       type: 'Paid',
       days: 30,
       customDays: '',
-      amountPHP: CLARKHUB_CONFIG.pricing.standardMonthly,
+      amountPHP: String(CLARKHUB_CONFIG.pricing.standardMonthly),
       method: 'QR Ph / GCash',
       refNumber: '',
       pinAd: Boolean(listing.pinned),
@@ -303,7 +373,9 @@ export default function AdminHub({
         `Action: +${effectiveGrantDays} Days (${grantForm.type})`,
         `Expiry: ${formatShortDate(grantTarget.expiresAt)} → ${formatShortDate(newExpiry)}`,
         `Amount: ${grantForm.type === 'Paid' ? formatPHP(amount) : '₱0.00 FREE COMP'}`,
-        grantForm.type === 'Paid' ? `Ref #: ${grantForm.refNumber.trim().toUpperCase()} (${grantForm.method})` : `Reason: ${grantForm.note.trim() || 'Admin Free Comp'}`,
+        grantForm.type === 'Paid'
+          ? `Ref #: ${grantForm.refNumber.trim().toUpperCase()} (${grantForm.method})`
+          : `Reason: ${grantForm.note.trim() || 'Admin Free Comp'}`,
       ],
       confirmLabel: grantForm.type === 'Paid' ? 'Confirm & Log Payment' : 'Confirm Free Comp',
       onConfirm: () => {
@@ -370,6 +442,22 @@ export default function AdminHub({
     }));
   };
 
+  const updateRentalMoveInField = (field, rawVal) => {
+    const cleaned = cleanDigits(rawVal);
+    setEditorState((prev) => {
+      const nextRental = { ...prev.data.rental, [field]: cleaned };
+      nextRental.moveInLabel = buildMoveInLabel(
+        nextRental.moveInAdvanceMonths,
+        nextRental.moveInDepositMonths,
+        nextRental.utilityDeposit
+      );
+      return {
+        ...prev,
+        data: { ...prev.data, rental: nextRental },
+      };
+    });
+  };
+
   const saveEditorListing = () => {
     if (!editorState) return;
     const draft = { ...editorState.data };
@@ -411,32 +499,69 @@ export default function AdminHub({
     };
 
     if (draft.category === 'rentals') {
-      const rooms = (draft.rental.roomTypes || []).filter((r) => r.name.trim());
-      const minPrice = rooms.length ? Math.min(...rooms.map((r) => Number(r.price) || 0)) : cleanListing.price;
+      const rooms = (draft.rental.roomTypes || [])
+        .filter((r) => r.name.trim())
+        .map((r) => {
+          const slots = Number(r.slots) || 0;
+          return {
+            ...r,
+            name: r.name.trim(),
+            price: Number(r.price) || 0,
+            slots,
+            status: slots === 0 ? 'Full' : slots <= 2 ? 'Few Slots' : 'Available',
+          };
+        });
+      const minPrice = rooms.length ? Math.min(...rooms.map((r) => r.price)) : cleanListing.price;
+      const moveInAdvanceMonths = Number(draft.rental.moveInAdvanceMonths) || 0;
+      const moveInDepositMonths = Number(draft.rental.moveInDepositMonths) || 0;
+      const utilityDeposit = Number(draft.rental.utilityDeposit) || 0;
+      const moveInLabel =
+        (draft.rental.moveInLabel || '').trim() ||
+        buildMoveInLabel(moveInAdvanceMonths, moveInDepositMonths, utilityDeposit);
+
       cleanListing.price = minPrice;
       cleanListing.priceLabel = rooms.length > 1 ? `From ${formatPHP(minPrice)}/mo` : `${formatPHP(minPrice)}/mo`;
-      cleanListing.rental = { ...draft.rental, roomTypes: rooms };
+      cleanListing.rental = {
+        ...draft.rental,
+        moveInAdvanceMonths,
+        moveInDepositMonths,
+        utilityDeposit,
+        moveInLabel,
+        roomTypes: rooms,
+      };
     } else if (draft.category === 'laundry') {
-      const rate = Number(draft.laundry.ratePerLoad) || 160;
+      const rate = Number(draft.laundry.ratePerLoad) || 0;
       const kg = Number(draft.laundry.kgPerLoad) || 7;
+      const comforterRate = Number(draft.laundry.comforterRate) || 0;
       cleanListing.price = rate;
       cleanListing.priceLabel = `${formatPHP(rate)} / ${kg}kg load`;
-      cleanListing.laundry = { ...draft.laundry, ratePerLoad: rate, kgPerLoad: kg };
+      cleanListing.laundry = {
+        ...draft.laundry,
+        ratePerLoad: rate,
+        kgPerLoad: kg,
+        comforterRate,
+      };
     } else if (draft.category === 'services') {
-      const rates = (draft.service.rateList || []).filter((r) => r.name.trim());
-      const minPrice = rates.length ? Math.min(...rates.map((r) => Number(r.price) || 0)) : cleanListing.price;
+      const rates = (draft.service.rateList || [])
+        .filter((r) => r.name.trim())
+        .map((r) => ({ ...r, name: r.name.trim(), price: Number(r.price) || 0 }));
+      const minPrice = rates.length ? Math.min(...rates.map((r) => r.price)) : cleanListing.price;
       cleanListing.price = minPrice;
       cleanListing.priceLabel = `From ${formatPHP(minPrice)} / job`;
       cleanListing.service = { ...draft.service, rateList: rates };
     } else if (draft.category === 'wifi') {
-      const plans = (draft.wifi.plans || []).filter((p) => p.name.trim());
-      const minPrice = plans.length ? Math.min(...plans.map((p) => Number(p.price) || 0)) : cleanListing.price;
+      const plans = (draft.wifi.plans || [])
+        .filter((p) => p.name.trim())
+        .map((p) => ({ ...p, name: p.name.trim(), price: Number(p.price) || 0 }));
+      const minPrice = plans.length ? Math.min(...plans.map((p) => p.price)) : cleanListing.price;
       cleanListing.price = minPrice;
       cleanListing.priceLabel = `From ${formatPHP(minPrice)}/mo`;
       cleanListing.wifi = { ...draft.wifi, plans };
     } else if (draft.category === 'food') {
-      const menu = (draft.food.menu || []).filter((m) => m.name.trim());
-      const prices = menu.map((m) => Number(m.price) || 0);
+      const menu = (draft.food.menu || [])
+        .filter((m) => m.name.trim())
+        .map((m) => ({ ...m, name: m.name.trim(), price: Number(m.price) || 0 }));
+      const prices = menu.map((m) => m.price);
       const minP = prices.length ? Math.min(...prices) : cleanListing.price;
       const maxP = prices.length ? Math.max(...prices) : minP;
       cleanListing.price = minP;
@@ -1293,7 +1418,7 @@ export default function AdminHub({
                       setGrantForm((prev) => ({
                         ...prev,
                         type: mode,
-                        amountPHP: mode === 'Paid' ? CLARKHUB_CONFIG.pricing.standardMonthly : 0,
+                        amountPHP: mode === 'Paid' ? String(CLARKHUB_CONFIG.pricing.standardMonthly) : '0',
                       }))
                     }
                     className={`py-2 rounded-xl font-bold border ${
@@ -1329,11 +1454,10 @@ export default function AdminHub({
                   ))}
                 </div>
                 <input
-                  type="number"
-                  min="1"
-                  max="365"
+                  type="text"
+                  inputMode="numeric"
                   value={grantForm.customDays}
-                  onChange={(e) => setGrantForm((prev) => ({ ...prev, customDays: e.target.value }))}
+                  onChange={(e) => setGrantForm((prev) => ({ ...prev, customDays: cleanDigits(e.target.value) }))}
                   placeholder="Or enter custom days (e.g., 5, 10, 45)..."
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                 />
@@ -1353,10 +1477,11 @@ export default function AdminHub({
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">Amount (₱)</label>
                       <input
-                        type="number"
-                        min="0"
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="0"
                         value={grantForm.amountPHP}
-                        onChange={(e) => setGrantForm((prev) => ({ ...prev, amountPHP: e.target.value }))}
+                        onChange={(e) => setGrantForm((prev) => ({ ...prev, amountPHP: cleanDigits(e.target.value) }))}
                         className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                       />
                     </div>
@@ -1518,11 +1643,11 @@ export default function AdminHub({
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Edits Used (of 3)</label>
                   <input
-                    type="number"
-                    min="0"
-                    max="9"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="0"
                     value={editorState.data.editsUsed}
-                    onChange={(e) => updateEditorField('editsUsed', e.target.value)}
+                    onChange={(e) => updateEditorField('editsUsed', cleanDigits(e.target.value))}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl"
                   />
                 </div>
@@ -1553,27 +1678,70 @@ export default function AdminHub({
                   Tailored {CATEGORY_MAP[editorState.data.category]?.label} Details
                 </p>
 
-                {/* RENTALS: MULTI-ROOM TYPES */}
+                {/* RENTALS: MOVE-IN TERMS + MULTI-ROOM TYPES */}
                 {editorState.data.category === 'rentals' && (
                   <>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-1">Bills Setup</label>
                       <select
                         value={editorState.data.rental.billsSetup}
                         onChange={(e) => updateCategorySub('rental', { billsSetup: e.target.value })}
-                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
                       >
                         <option>All-In / Free Bills</option>
                         <option>Own Submeter / Excl. Bills</option>
                       </select>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Advance (Mos)</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={editorState.data.rental.moveInAdvanceMonths}
+                          onChange={(e) => updateRentalMoveInField('moveInAdvanceMonths', e.target.value)}
+                          className="w-full px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Deposit (Mos)</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={editorState.data.rental.moveInDepositMonths}
+                          onChange={(e) => updateRentalMoveInField('moveInDepositMonths', e.target.value)}
+                          className="w-full px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Utility Dep (₱)</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="0"
+                          value={editorState.data.rental.utilityDeposit}
+                          onChange={(e) => updateRentalMoveInField('utilityDeposit', e.target.value)}
+                          className="w-full px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                        Move-In Label <span className="font-normal text-slate-400">(auto-fills, editable)</span>
+                      </label>
                       <input
-                        type="number"
-                        value={editorState.data.rental.utilityDeposit}
-                        onChange={(e) => updateCategorySub('rental', { utilityDeposit: Number(e.target.value) || 0 })}
-                        placeholder="Utility Dep (₱)"
-                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        value={editorState.data.rental.moveInLabel}
+                        onChange={(e) => updateCategorySub('rental', { moveInLabel: e.target.value })}
+                        placeholder="e.g., 1 Mo Advance + 1 Mo Deposit"
+                        className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg bg-white"
                       />
                     </div>
-                    <div className="space-y-1.5">
+
+                    <div className="space-y-1.5 pt-1">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-slate-700">Room Types & Slots</span>
                         <button
@@ -1582,7 +1750,7 @@ export default function AdminHub({
                             updateCategorySub('rental', {
                               roomTypes: [
                                 ...editorState.data.rental.roomTypes,
-                                { id: `r-${Date.now()}`, name: 'New Room Type', price: 4500, slots: 1, status: 'Available' },
+                                { id: `r-${Date.now()}`, name: 'New Room Type', price: '4500', slots: '1', status: 'Available' },
                               ],
                             })
                           }
@@ -1590,6 +1758,12 @@ export default function AdminHub({
                         >
                           + Add Room
                         </button>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1 text-[10px] font-semibold text-slate-500 px-0.5">
+                        <span className="col-span-5">Room Name</span>
+                        <span className="col-span-3">₱ / mo</span>
+                        <span className="col-span-2">Slots</span>
+                        <span className="col-span-2 text-center">Del</span>
                       </div>
                       {editorState.data.rental.roomTypes.map((rm, idx) => (
                         <div key={rm.id || idx} className="grid grid-cols-12 gap-1 items-center">
@@ -1604,26 +1778,33 @@ export default function AdminHub({
                             className="col-span-5 px-2 py-1 border border-slate-200 rounded bg-white"
                           />
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             value={rm.price}
                             onChange={(e) => {
                               const next = [...editorState.data.rental.roomTypes];
-                              next[idx] = { ...rm, price: Number(e.target.value) || 0 };
+                              next[idx] = { ...rm, price: cleanDigits(e.target.value) };
                               updateCategorySub('rental', { roomTypes: next });
                             }}
                             placeholder="₱/mo"
                             className="col-span-3 px-2 py-1 border border-slate-200 rounded bg-white"
                           />
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             value={rm.slots}
                             onChange={(e) => {
-                              const slots = Number(e.target.value) || 0;
+                              const cleaned = cleanDigits(e.target.value);
+                              const slotsNum = Number(cleaned) || 0;
                               const next = [...editorState.data.rental.roomTypes];
-                              next[idx] = { ...rm, slots, status: slots === 0 ? 'Full' : slots <= 2 ? 'Few Slots' : 'Available' };
+                              next[idx] = {
+                                ...rm,
+                                slots: cleaned,
+                                status: slotsNum === 0 ? 'Full' : slotsNum <= 2 ? 'Few Slots' : 'Available',
+                              };
                               updateCategorySub('rental', { roomTypes: next });
                             }}
-                            placeholder="Slots"
+                            placeholder="0"
                             className="col-span-2 px-1.5 py-1 border border-slate-200 rounded bg-white"
                           />
                           <button
@@ -1647,27 +1828,39 @@ export default function AdminHub({
                 {editorState.data.category === 'laundry' && (
                   <div className="space-y-2">
                     <div className="grid grid-cols-3 gap-1.5">
-                      <input
-                        type="number"
-                        value={editorState.data.laundry.ratePerLoad}
-                        onChange={(e) => updateCategorySub('laundry', { ratePerLoad: Number(e.target.value) || 0 })}
-                        placeholder="₱/load"
-                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
-                      />
-                      <input
-                        type="number"
-                        value={editorState.data.laundry.kgPerLoad}
-                        onChange={(e) => updateCategorySub('laundry', { kgPerLoad: Number(e.target.value) || 7 })}
-                        placeholder="kg/load"
-                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
-                      />
-                      <input
-                        type="number"
-                        value={editorState.data.laundry.comforterRate}
-                        onChange={(e) => updateCategorySub('laundry', { comforterRate: Number(e.target.value) || 0 })}
-                        placeholder="Comforter ₱"
-                        className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
-                      />
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">₱ / Load</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editorState.data.laundry.ratePerLoad}
+                          onChange={(e) => updateCategorySub('laundry', { ratePerLoad: cleanDigits(e.target.value) })}
+                          placeholder="160"
+                          className="w-full px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">kg / Load</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editorState.data.laundry.kgPerLoad}
+                          onChange={(e) => updateCategorySub('laundry', { kgPerLoad: cleanDigits(e.target.value) })}
+                          placeholder="7"
+                          className="w-full px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-1">Comforter (₱)</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editorState.data.laundry.comforterRate}
+                          onChange={(e) => updateCategorySub('laundry', { comforterRate: cleanDigits(e.target.value) })}
+                          placeholder="180"
+                          className="w-full px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
+                        />
+                      </div>
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
                       <select
@@ -1704,7 +1897,7 @@ export default function AdminHub({
                         type="button"
                         onClick={() =>
                           updateCategorySub('service', {
-                            rateList: [...editorState.data.service.rateList, { id: `s-${Date.now()}`, name: 'New Job', price: 400 }],
+                            rateList: [...editorState.data.service.rateList, { id: `s-${Date.now()}`, name: 'New Job', price: '400' }],
                           })
                         }
                         className="text-[11px] font-bold text-[#0F3D5E]"
@@ -1724,13 +1917,15 @@ export default function AdminHub({
                           className="col-span-7 px-2 py-1 border border-slate-200 rounded bg-white"
                         />
                         <input
-                          type="number"
+                          type="text"
+                          inputMode="numeric"
                           value={job.price}
                           onChange={(e) => {
                             const next = [...editorState.data.service.rateList];
-                            next[idx] = { ...job, price: Number(e.target.value) || 0 };
+                            next[idx] = { ...job, price: cleanDigits(e.target.value) };
                             updateCategorySub('service', { rateList: next });
                           }}
+                          placeholder="₱"
                           className="col-span-3 px-2 py-1 border border-slate-200 rounded bg-white"
                         />
                         <button
@@ -1778,7 +1973,7 @@ export default function AdminHub({
                           updateCategorySub('wifi', {
                             plans: [
                               ...editorState.data.wifi.plans,
-                              { id: `w-${Date.now()}`, name: 'Fiber Plan', speed: '150 Mbps', price: 1500, note: 'Unli' },
+                              { id: `w-${Date.now()}`, name: 'Fiber Plan', speed: '150 Mbps', price: '1500', note: 'Unli' },
                             ],
                           })
                         }
@@ -1810,11 +2005,12 @@ export default function AdminHub({
                           className="col-span-3 px-1.5 py-1 border border-slate-200 rounded bg-white"
                         />
                         <input
-                          type="number"
+                          type="text"
+                          inputMode="numeric"
                           value={pl.price}
                           onChange={(e) => {
                             const next = [...editorState.data.wifi.plans];
-                            next[idx] = { ...pl, price: Number(e.target.value) || 0 };
+                            next[idx] = { ...pl, price: cleanDigits(e.target.value) };
                             updateCategorySub('wifi', { plans: next });
                           }}
                           placeholder="₱"
@@ -1862,7 +2058,7 @@ export default function AdminHub({
                         type="button"
                         onClick={() =>
                           updateCategorySub('food', {
-                            menu: [...editorState.data.food.menu, { id: `f-${Date.now()}`, name: 'New Meal', price: 100, available: true }],
+                            menu: [...editorState.data.food.menu, { id: `f-${Date.now()}`, name: 'New Meal', price: '100', available: true }],
                           })
                         }
                         className="text-[11px] font-bold text-[#0F3D5E]"
@@ -1882,13 +2078,15 @@ export default function AdminHub({
                           className="col-span-7 px-2 py-1 border border-slate-200 rounded bg-white"
                         />
                         <input
-                          type="number"
+                          type="text"
+                          inputMode="numeric"
                           value={item.price}
                           onChange={(e) => {
                             const next = [...editorState.data.food.menu];
-                            next[idx] = { ...item, price: Number(e.target.value) || 0 };
+                            next[idx] = { ...item, price: cleanDigits(e.target.value) };
                             updateCategorySub('food', { menu: next });
                           }}
+                          placeholder="₱"
                           className="col-span-3 px-2 py-1 border border-slate-200 rounded bg-white"
                         />
                         <button
@@ -1911,9 +2109,10 @@ export default function AdminHub({
                 {editorState.data.category === 'market' && (
                   <div className="grid grid-cols-2 gap-1.5">
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       value={editorState.data.price}
-                      onChange={(e) => updateEditorField('price', Number(e.target.value) || 0)}
+                      onChange={(e) => updateEditorField('price', cleanDigits(e.target.value))}
                       placeholder="Price (₱)"
                       className="px-2 py-1.5 border border-slate-200 rounded-lg bg-white"
                     />
