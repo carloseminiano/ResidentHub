@@ -11,6 +11,7 @@ import {
   Lock,
   Trash2,
   AlertTriangle,
+  MessageCircle,
   ExternalLink,
 } from 'lucide-react';
 import {
@@ -38,6 +39,7 @@ import ExploreTab from './components/ExploreTabs';
 import AdvertiseTab from './components/AdvertiseTab';
 import LocalHubTab from './components/LocalHubTab';
 import AdminHub from './components/AdminHub';
+import SupportInboxModal from './components/SupportInboxModal';
 import {
   ListingDetailModal,
   DirectContactSheet,
@@ -112,6 +114,8 @@ export default function App() {
   const [contactState, setContactState] = useState(null); // { listing, context }
   const [reportTarget, setReportTarget] = useState(null);
   const [privacyContext, setPrivacyContext] = useState(null); // null (closed) | { listing: obj|null }
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [verifiedAdminPin, setVerifiedAdminPin] = useState('');
 
   // --- STEALTH ADMIN PIN GATE ---
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -213,7 +217,7 @@ export default function App() {
       if (editedItems.length > 0 || deletedCodes.length > 0) {
         supabase
           .rpc('admin_manage_listings', {
-            pin_attempt: pinInput,
+            pin_attempt: verifiedAdminPin || pinInput,
             upsert_items: editedItems,
             delete_codes: deletedCodes,
           })
@@ -371,6 +375,7 @@ export default function App() {
     e.preventDefault();
     if (pinInput.trim() === String(CLARKHUB_CONFIG.adminPin)) {
       setPinModalOpen(false);
+      setVerifiedAdminPin(pinInput.trim());
       setPinInput('');
       setPinError('');
       setAdminOpen(true);
@@ -414,14 +419,25 @@ export default function App() {
             <p className="text-[11px] text-sky-200/90 leading-tight truncate">{CLARKHUB_CONFIG.subtitle}</p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setPrivacyContext({ listing: null })}
-            className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white border border-white/15 transition"
-          >
-            <Info className="w-3.5 h-3.5 text-emerald-300" />
-            Privacy & Rules
-          </button>
+    <div className="shrink-0 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setInboxOpen(true)}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-200 border border-emerald-400/30 transition"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              Inbox
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrivacyContext({ listing: null })}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white border border-white/15 transition"
+            >
+              <Info className="w-3.5 h-3.5 text-emerald-300" />
+              Rules
+            </button>
+          </div>
+
         </header>
 
         {/* DEEP-LINK EXPIRED / NOT FOUND BANNER */}
@@ -688,6 +704,13 @@ export default function App() {
             listing={privacyContext.listing}
             config={CLARKHUB_CONFIG}
             onClose={() => setPrivacyContext(null)}
+          />
+        )}
+
+        {inboxOpen && (
+          <SupportInboxModal
+            onClose={() => setInboxOpen(false)}
+            onNotify={notify}
           />
         )}
 
