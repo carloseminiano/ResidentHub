@@ -177,37 +177,52 @@ export default function App() {
   }, []);
 
 
-  // Wrapper around setListings so any post, edit, or delete syncs to Supabase for all visitors
+  // Wrapper around setListings: public inserts new ads; edits/deletes require Admin PIN on server
   const setListings = (updater) => {
     setListingsState((prev) => {
       const next = typeof updater === 'function' ? updater(prev) : updater;
+      const prevMap = new Map(prev.map((item) => [item.code, item]));
 
-      const upsertRows = next
-        .filter((item) => {
-          const oldItem = prev.find((p) => p.code === item.code);
-          return !oldItem || JSON.stringify(oldItem) !== JSON.stringify(item);
-        })
+      // 1. Brand-new listings (publicly allowed)
+      const newRows = next
+        .filter((item) => !prevMap.has(item.code))
         .map((item) => ({
           code: item.code,
           data: item,
           updated_at: new Date().toISOString(),
         }));
 
-      if (upsertRows.length > 0) {
-        supabase.from('listings').upsert(upsertRows).then(({ error }) => {
-          if (error) console.error('Supabase sync error:', error);
+      if (newRows.length > 0) {
+        supabase.from('listings').insert(newRows).then(({ error }) => {
+          if (error) console.error('Supabase insert error:', error);
         });
       }
 
+      // 2. Edited existing listings (Admin PIN protected)
+      const editedItems = next.filter((item) => {
+        const oldItem = prevMap.get(item.code);
+        return oldItem && JSON.stringify(oldItem) !== JSON.stringify(item);
+      });
+
+      // 3. Deleted listings (Admin PIN protected)
       const nextCodes = new Set(next.map((item) => item.code));
       const deletedCodes = prev
         .filter((item) => !nextCodes.has(item.code))
         .map((item) => item.code);
 
-      if (deletedCodes.length > 0) {
-        supabase.from('listings').delete().in('code', deletedCodes).then(({ error }) => {
-          if (error) console.error('Supabase delete error:', error);
-        });
+      if (editedItems.length > 0 || deletedCodes.length > 0) {
+        supabase
+          .rpc('admin_manage_listings', {
+            pin_attempt: pinInput,
+            upsert_items: editedItems,
+            delete_codes: deletedCodes,
+          })
+          .then(({ error }) => {
+            if (error) {
+              console.error('Supabase admin sync error:', error);
+              notify('Cloud update blocked: unlock Admin Hub with valid PIN first.');
+            }
+          });
       }
 
       return next;
