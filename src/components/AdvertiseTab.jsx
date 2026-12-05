@@ -15,8 +15,10 @@ import {
   Trash2,
   Sparkles,
   FileText,
+  UserCheck,
 } from 'lucide-react';
 import { CATEGORIES, AREAS } from '../data/config';
+import OwnerPortal from './OwnerPortal';
 import {
   formatShortDate,
   getDaysRemaining,
@@ -64,11 +66,12 @@ export default function AdvertiseTab({
   allListings = [],
   config,
   initialCategory = 'rentals',
+  onListingSaved,
   onPreviewListing,
   onOpenPrivacy,
   onNotify,
 }) {
-  const [subTab, setSubTab] = useState('post'); // 'post' | 'track'
+  const [subTab, setSubTab] = useState('post'); // 'post' | 'owner' | 'track'
 
   // --- CHECK MY AD STATE ---
   const [lookupInput, setLookupInput] = useState('');
@@ -232,29 +235,48 @@ export default function AdvertiseTab({
 
   return (
     <div className="p-3.5 space-y-3.5 pb-12">
-      {/* SEGMENTED SWITCHER: POST AN AD vs CHECK MY AD */}
-      <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-2xl">
+      {/* SEGMENTED SWITCHER: POST AD | OWNER LOGIN | CHECK AD */}
+      <div className="grid grid-cols-3 gap-1 bg-slate-200/70 p-1 rounded-2xl">
         <button
           type="button"
           onClick={() => setSubTab('post')}
-          className={`py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+          className={`py-2 px-1 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${
             subTab === 'post' ? 'bg-white text-[#0F3D5E] shadow-xs' : 'text-slate-600'
           }`}
         >
-          <Megaphone className="w-3.5 h-3.5" />
-          Advertise (₱{config.pricing.standardMonthly}/mo)
+          <Megaphone className="w-3.5 h-3.5 shrink-0" />
+          <span>Post Ad</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('owner')}
+          className={`py-2 px-1 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${
+            subTab === 'owner' ? 'bg-white text-[#0F3D5E] shadow-xs' : 'text-slate-600'
+          }`}
+        >
+          <UserCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>Owner Login</span>
         </button>
         <button
           type="button"
           onClick={() => setSubTab('track')}
-          className={`py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+          className={`py-2 px-1 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition ${
             subTab === 'track' ? 'bg-white text-[#0F3D5E] shadow-xs' : 'text-slate-600'
           }`}
         >
-          <Search className="w-3.5 h-3.5" />
-          Check My Ad
+          <Search className="w-3.5 h-3.5 shrink-0" />
+          <span>Check Ad</span>
         </button>
       </div>
+
+      {/* ==================== SUB-TAB 0: OWNER SELF-SERVICE PORTAL ==================== */}
+      {subTab === 'owner' && (
+        <OwnerPortal
+          onListingSaved={onListingSaved}
+          onPreviewListing={onPreviewListing}
+          onNotify={onNotify}
+        />
+      )}
 
       {/* ==================== SUB-TAB 1: ZERO-LOGIN CHECK MY AD ==================== */}
       {subTab === 'track' && (
@@ -389,6 +411,15 @@ export default function AdvertiseTab({
                   </a>
                 </div>
 
+                <button
+                  type="button"
+                  onClick={() => setSubTab('owner')}
+                  className="w-full py-2 rounded-xl bg-sky-50 border border-sky-200 text-[#0F3D5E] text-[11px] font-bold flex items-center justify-center gap-1"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Are you the owner? Sign in to edit slots & rates anytime
+                </button>
+
                 <a
                   href={buildSmsHref(config.adminPhone, removeSms)}
                   className="w-full py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-[11px] font-bold flex items-center justify-center gap-1"
@@ -418,6 +449,14 @@ export default function AdvertiseTab({
               Reach Clark BPO workers & students directly on SMS. Listings auto-expire on Day 31 — no hidden
               subscriptions or referral cuts.
             </p>
+            <button
+              type="button"
+              onClick={() => setSubTab('owner')}
+              className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/20 border border-white/20 text-[11px] font-bold text-white"
+            >
+              <UserCheck className="w-3.5 h-3.5 text-emerald-300" />
+              Have an Owner Account? Sign in for unlimited edits
+            </button>
           </div>
 
           {/* 3 SIMPLE PLAN CARDS */}
