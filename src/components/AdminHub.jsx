@@ -24,8 +24,10 @@ import {
   Check,
   Clock,
   Flag,
+  KeyRound,
 } from 'lucide-react';
 import { CLARKHUB_CONFIG, CATEGORIES, AREAS } from '../data/config';
+import { supabase } from '../utils/supabase';
 import {
   getTodayISO,
   formatShortDate,
@@ -241,12 +243,13 @@ export default function AdminHub({
   setHotlines,
   lastBackup,
   setLastBackup,
+  adminPin,
   onClose,
   onResetDemo,
   onNotify,
 }) {
   const [tab, setTab] = useState('ads'); // 'ads' | 'reports' | 'financials' | 'system'
-  const [adFilter, setAdFilter] = useState('all'); // 'all' | 'active' | 'expiring' | 'expired' | 'paused'
+  const [adFilter, setAdFilter] = useState('all'); // 'all' | 'pending' | 'active' | 'expiring' | 'expired' | 'paused'
   const [search, setSearch] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState('All'); // 'All' | 'Paid' | 'Free Comp' | 'Void'
   const [reportFilter, setReportFilter] = useState('Pending'); // 'Pending' | 'All'
@@ -268,6 +271,8 @@ export default function AdminHub({
   });
   const [confirmState, setConfirmState] = useState(null);
   const [receiptModal, setReceiptModal] = useState(null);
+  const [claimModal, setClaimModal] = useState(null); // { code, title, claimCode }
+  const [claimLoadingCode, setClaimLoadingCode] = useState('');
   const [editorState, setEditorState] = useState(null); // { isNew, data }
 
   // Blacklist quick-add form
@@ -306,6 +311,11 @@ export default function AdminHub({
     [reports]
   );
 
+  const pendingAdsCount = useMemo(
+    () => listings.filter((a) => a.status === 'pending').length,
+    [listings]
+  );
+
   const daysSinceBackup = useMemo(() => {
     if (!lastBackup) return null;
     const diff = Math.floor((Date.now() - new Date(lastBackup).getTime()) / (1000 * 60 * 60 * 24));
@@ -318,7 +328,9 @@ export default function AdminHub({
   const filteredListings = useMemo(() => {
     const q = search.trim().toLowerCase();
     return listings.filter((ad) => {
-      const life = getListingLifecycle(ad);
+      const isPending = ad.status === 'pending';
+      const life = isPending ? 'pending' : getListingLifecycle(ad);
+      if (adFilter === 'pending' && !isPending) return false;
       if (adFilter === 'active' && life !== 'active') return false;
       if (adFilter === 'expiring' && life !== 'expiring') return false;
       if (adFilter === 'expired' && life !== 'expired') return false;
@@ -651,9 +663,45 @@ export default function AdminHub({
   };
 
   const togglePause = (ad) => {
-    const nextStatus = ad.status === 'paused' ? 'active' : 'paused';
+    const wasPending = ad.status === 'pending';
+    const nextStatus = ad.status === 'paused' || wasPending ? 'active' : 'paused';
     setListings((prev) => prev.map((item) => (item.code === ad.code ? { ...item, status: nextStatus } : item)));
-    notify(nextStatus === 'paused' ? `Paused ${ad.code}.` : `Resumed ${ad.code}.`);
+    notify(
+      wasPending
+        ? `Approved & published ${ad.code}!`
+        : nextStatus === 'paused'
+        ? `Paused ${ad.code}.`
+        : `Resumed ${ad.code}.`
+    );
+  };
+
+  const handleGenerateClaimCode = async (ad) => {
+    const pinToUse = String(adminPin || CLARKHUB_CONFIG.adminPin || '').trim();
+    if (!pinToUse) {
+      notify('Admin PIN missing in config.');
+      return;
+    }
+    setClaimLoadingCode(ad.code);
+    try {
+      const { data, error } = await supabase.rpc('admin_generate_claim_code', {
+        pin_attempt: pinToUse,
+        p_ad_code: ad.code,
+      });
+      if (error) throw error;
+      if (data?.error) {
+        notify(data.error);
+        return;
+      }
+      setClaimModal({
+        code: ad.code,
+        title: ad.title,
+        claimCode: data.claim_code,
+      });
+    } catch (err) {
+      notify(err.message || 'Could not generate Claim Code. Confirm listing exists in Supabase.');
+    } finally {
+      setClaimLoadingCode('');
+    }
   };
 
   // --- REPORT MODERATION & BLACKLIST ---
@@ -791,6 +839,7 @@ export default function AdminHub({
   };
 
   const lifecycleBadge = (ad) => {
+    if (ad.status === 'pending') return { text: 'Pending', cls: 'bg-sky-100 text-sky-800 border border-sky-200' };
     const life = getListingLifecycle(ad);
     const daysLeft = getDaysRemaining(ad.expiresAt);
     if (life === 'blocked') return { text: 'Blocked', cls: 'bg-red-100 text-red-700' };
@@ -829,7 +878,7 @@ export default function AdminHub({
         {/* 4 ADMIN SUB-TABS */}
         <div className="grid grid-cols-4 gap-1.5 mt-3">
           {[
-            { id: 'ads', label: 'Ads', badge: summary.expiringCount > 0 ? summary.expiringCount : null, badgeCls: 'bg-amber-500 text-slate-950' },
+            { id: 'ads', label: 'Ads', badge: pendingAdsCount + summary.expiringCount > 0 ? pendingAdsCount + summary.expiringCount : null, badgeCls: pendingAdsCount > 0 ? 'bg-sky-400 text-slate-950' : 'bg-amber-500 text-slate-950' },
             { id: 'reports', label: 'Reports', badge: pendingReportsCount > 0 ? pendingReportsCount : null, badgeCls: 'bg-red-500 text-white' },
             { id: 'financials', label: 'Finance', badge: null },
             { id: 'system', label: 'System', badge: backupOverdue ? '!' : null, badgeCls: 'bg-amber-500 text-slate-950' },
@@ -912,6 +961,7 @@ export default function AdminHub({
             <div className="flex gap-1.5 overflow-x-auto pb-0.5">
               {[
                 { id: 'all', label: `All (${listings.length})` },
+                { id: 'pending', label: `Pending (${pendingAdsCount})` },
                 { id: 'active', label: 'Active' },
                 { id: 'expiring', label: `Expiring ≤3d (${summary.expiringCount})` },
                 { id: 'expired', label: `Expired (${summary.expiredCount})` },
@@ -973,29 +1023,38 @@ export default function AdminHub({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                    <div className="grid grid-cols-12 gap-1.5 pt-0.5">
                       <button
                         type="button"
                         onClick={() => openGrantModal(ad)}
-                        className="col-span-2 py-1.5 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
+                        className="col-span-5 py-1.5 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1"
                       >
-                        <Clock className="w-3 h-3" />
-                        Grant / Extend
+                        <Clock className="w-3 h-3 shrink-0" />
+                        <span>{ad.status === 'pending' ? 'Approve / Grant' : 'Grant / Extend'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => openEditListing(ad)}
-                        className="py-1.5 px-2 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1"
+                        className="col-span-2 py-1.5 px-1.5 rounded-lg bg-slate-100 text-slate-800 text-[11px] font-semibold flex items-center justify-center gap-1"
                       >
-                        <Edit3 className="w-3 h-3" />
-                        Edit
+                        <Edit3 className="w-3 h-3 shrink-0" />
+                        <span>Edit</span>
                       </button>
-                      <div className="flex gap-1">
+                      <div className="col-span-5 grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          disabled={claimLoadingCode === ad.code}
+                          onClick={() => handleGenerateClaimCode(ad)}
+                          title="Generate Owner Claim Code"
+                          className="py-1.5 rounded-lg flex items-center justify-center bg-sky-50 border border-sky-200 text-[#0F3D5E] disabled:opacity-50"
+                        >
+                          <KeyRound className="w-3 h-3" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => togglePin(ad)}
                           title="Toggle Top Pin (7d from today)"
-                          className={`flex-1 py-1.5 rounded-lg flex items-center justify-center border ${
+                          className={`py-1.5 rounded-lg flex items-center justify-center border ${
                             isPinActive(ad)
                               ? 'bg-amber-50 border-amber-300 text-amber-700'
                               : 'bg-white border-slate-200 text-slate-500'
@@ -1006,10 +1065,20 @@ export default function AdminHub({
                         <button
                           type="button"
                           onClick={() => togglePause(ad)}
-                          title={ad.status === 'paused' ? 'Resume Ad' : 'Pause Ad'}
-                          className="flex-1 py-1.5 rounded-lg flex items-center justify-center bg-white border border-slate-200 text-slate-600"
+                          title={
+                            ad.status === 'pending'
+                              ? 'Approve & Go Live'
+                              : ad.status === 'paused'
+                              ? 'Resume Ad'
+                              : 'Pause Ad'
+                          }
+                          className="py-1.5 rounded-lg flex items-center justify-center bg-white border border-slate-200 text-slate-600"
                         >
-                          {ad.status === 'paused' ? <Play className="w-3 h-3 text-emerald-600" /> : <Pause className="w-3 h-3" />}
+                          {ad.status === 'paused' || ad.status === 'pending' ? (
+                            <Play className="w-3 h-3 text-emerald-600" />
+                          ) : (
+                            <Pause className="w-3 h-3" />
+                          )}
                         </button>
                       </div>
                     </div>
@@ -2301,6 +2370,65 @@ export default function AdminHub({
                 className="py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
               >
                 Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: OWNER CLAIM CODE ==================== */}
+      {claimModal && (
+        <div className="absolute inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full bg-white rounded-2xl shadow-xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <KeyRound className="w-4 h-4 text-[#0F3D5E]" />
+                Owner Claim Code ({claimModal.code})
+              </h3>
+              <button type="button" onClick={() => setClaimModal(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              Send this 1-time code to the verified owner of <strong>{claimModal.title}</strong> so they can link
+              and edit their listing anytime under <strong>Advertise → Owner Login</strong>.
+            </p>
+            <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 text-center space-y-1">
+              <p className="text-[10px] font-bold uppercase text-sky-700">1-Time Claim Code</p>
+              <p className="text-xl font-mono font-extrabold tracking-widest text-[#0F3D5E]">
+                {claimModal.claimCode}
+              </p>
+              <p className="text-[11px] font-mono text-slate-600">Ad Code: {claimModal.code}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => copyText(claimModal.claimCode, `Copied claim code ${claimModal.claimCode}!`)}
+                className="py-2 rounded-xl bg-slate-100 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Code
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText(
+                    `CLARKHUB OWNER ACCESS
+Listing: ${claimModal.title}
+Ad Code: ${claimModal.code}
+Claim Code: ${claimModal.claimCode}
+
+How to edit your ad anytime (unlimited):
+1. Open ClarkHub → Advertise → Owner Login
+2. Create an account (or Sign In)
+3. Enter Ad Code (${claimModal.code}) + Claim Code (${claimModal.claimCode}) under "Claim an Existing Ad".`,
+                    'Copied full owner instructions!'
+                  )
+                }
+                className="py-2 rounded-xl bg-[#0F3D5E] text-white text-xs font-semibold flex items-center justify-center gap-1"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Handoff Msg
               </button>
             </div>
           </div>
