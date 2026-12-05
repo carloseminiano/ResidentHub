@@ -272,6 +272,7 @@ export default function AdvertiseTab({
       {/* ==================== SUB-TAB 0: OWNER SELF-SERVICE PORTAL ==================== */}
       {subTab === 'owner' && (
         <OwnerPortal
+          config={config}
           onListingSaved={onListingSaved}
           onPreviewListing={onPreviewListing}
           onNotify={onNotify}
