@@ -1,5 +1,5 @@
 // src/components/AdminHub.jsx
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Shield,
   X,
@@ -25,6 +25,9 @@ import {
   Clock,
   Flag,
   KeyRound,
+  RefreshCw,
+  CreditCard,
+  AlertCircle,
 } from 'lucide-react';
 import { CLARKHUB_CONFIG, CATEGORIES, AREAS } from '../data/config';
 import { supabase } from '../utils/supabase';
@@ -249,7 +252,9 @@ export default function AdminHub({
   onNotify,
 }) {
   const [tab, setTab] = useState('ads'); // 'ads' | 'reports' | 'financials' | 'system'
-  const [adFilter, setAdFilter] = useState('all'); // 'all' | 'pending' | 'active' | 'expiring' | 'expired' | 'paused'
+  const [adFilter, setAdFilter] = useState('all'); // 'all' | 'requests' | 'pending' | 'active' | 'expiring' | 'expired' | 'paused'
+  const [cloudListings, setCloudListings] = useState(null);
+  const [syncingCloud, setSyncingCloud] = useState(false);
   const [search, setSearch] = useState('');
   const [ledgerFilter, setLedgerFilter] = useState('All'); // 'All' | 'Paid' | 'Free Comp' | 'Void'
   const [reportFilter, setReportFilter] = useState('Pending'); // 'Pending' | 'All'
@@ -273,6 +278,8 @@ export default function AdminHub({
   const [receiptModal, setReceiptModal] = useState(null);
   const [claimModal, setClaimModal] = useState(null); // { code, title, claimCode }
   const [claimLoadingCode, setClaimLoadingCode] = useState('');
+  const [noteModal, setNoteModal] = useState(null); // { ad, note, clearRequest }
+  const [savingNote, setSavingNote] = useState(false);
   const [editorState, setEditorState] = useState(null); // { isNew, data }
 
   // Blacklist quick-add form
@@ -300,10 +307,75 @@ export default function AdminHub({
     }
   };
 
+  const resolvedAdminPin = String(adminPin || CLARKHUB_CONFIG.adminPin || '').trim();
+
+  // Pull ALL listings directly from Supabase (including pending & payment Ref # requests)
+  const fetchCloudListings = useCallback(
+    async (silent = false) => {
+      if (!resolvedAdminPin) return;
+      setSyncingCloud(true);
+      try {
+        const { data, error } = await supabase.rpc('admin_get_all_listings', {
+          pin_attempt: resolvedAdminPin,
+        });
+        if (error) throw error;
+        if (Array.isArray(data)) {
+          setCloudListings(data);
+          if (!silent) notify(`Synced ${data.length} listings from cloud.`);
+        }
+      } catch (err) {
+        if (!silent) notify(err.message || 'Cloud refresh failed — run admin_get_all_listings SQL first.');
+      } finally {
+        setSyncingCloud(false);
+      }
+    },
+    [resolvedAdminPin]
+  );
+
+  useEffect(() => {
+    fetchCloudListings(true);
+  }, [fetchCloudListings]);
+
+  const effectiveListings = useMemo(
+    () => (Array.isArray(cloudListings) ? cloudListings : listings),
+    [cloudListings, listings]
+  );
+
+  // Keeps cloudListings, App.jsx state, and Supabase in sync (even for newly submitted pending ads)
+  const upsertListingInState = useCallback(
+    (updatedItem, syncToCloud = true) => {
+      setCloudListings((prev) => {
+        if (!Array.isArray(prev)) return prev;
+        return prev.some((x) => x.code === updatedItem.code)
+          ? prev.map((x) => (x.code === updatedItem.code ? updatedItem : x))
+          : [updatedItem, ...prev];
+      });
+      if (setListings) {
+        setListings((prev) =>
+          prev.some((x) => x.code === updatedItem.code)
+            ? prev.map((x) => (x.code === updatedItem.code ? updatedItem : x))
+            : [updatedItem, ...prev]
+        );
+      }
+      if (syncToCloud && resolvedAdminPin) {
+        supabase
+          .rpc('admin_manage_listings', {
+            pin_attempt: resolvedAdminPin,
+            upsert_items: [updatedItem],
+            delete_codes: [],
+          })
+          .then(({ error }) => {
+            if (error) console.warn('Cloud upsert warning:', error.message);
+          });
+      }
+    },
+    [setListings, resolvedAdminPin]
+  );
+
   // --- DERIVED STATS ---
   const summary = useMemo(
-    () => calculateFinancialSummary(ledger, listings, CLARKHUB_CONFIG.pricing.standardMonthly),
-    [ledger, listings]
+    () => calculateFinancialSummary(ledger, effectiveListings, CLARKHUB_CONFIG.pricing.standardMonthly),
+    [ledger, effectiveListings]
   );
 
   const pendingReportsCount = useMemo(
@@ -312,8 +384,13 @@ export default function AdminHub({
   );
 
   const pendingAdsCount = useMemo(
-    () => listings.filter((a) => a.status === 'pending').length,
-    [listings]
+    () => effectiveListings.filter((a) => a.status === 'pending').length,
+    [effectiveListings]
+  );
+
+  const paymentRequestsCount = useMemo(
+    () => effectiveListings.filter((a) => a.paymentRequest?.state === 'submitted').length,
+    [effectiveListings]
   );
 
   const daysSinceBackup = useMemo(() => {
@@ -327,23 +404,32 @@ export default function AdminHub({
 
   const filteredListings = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return listings.filter((ad) => {
-      const isPending = ad.status === 'pending';
-      const life = isPending ? 'pending' : getListingLifecycle(ad);
-      if (adFilter === 'pending' && !isPending) return false;
-      if (adFilter === 'active' && life !== 'active') return false;
-      if (adFilter === 'expiring' && life !== 'expiring') return false;
-      if (adFilter === 'expired' && life !== 'expired') return false;
-      if (adFilter === 'paused' && life !== 'paused' && life !== 'blocked') return false;
-      if (!q) return true;
-      return (
-        ad.code.toLowerCase().includes(q) ||
-        ad.title.toLowerCase().includes(q) ||
-        ad.area.toLowerCase().includes(q) ||
-        ad.phone.toLowerCase().includes(q)
-      );
-    });
-  }, [listings, adFilter, search]);
+    return effectiveListings
+      .filter((ad) => {
+        const hasPayReq = ad.paymentRequest?.state === 'submitted';
+        const isPending = ad.status === 'pending';
+        const life = isPending ? 'pending' : getListingLifecycle(ad);
+        if (adFilter === 'requests' && !hasPayReq) return false;
+        if (adFilter === 'pending' && !isPending) return false;
+        if (adFilter === 'active' && life !== 'active') return false;
+        if (adFilter === 'expiring' && life !== 'expiring') return false;
+        if (adFilter === 'expired' && life !== 'expired') return false;
+        if (adFilter === 'paused' && life !== 'paused' && life !== 'blocked') return false;
+        if (!q) return true;
+        return (
+          ad.code.toLowerCase().includes(q) ||
+          ad.title.toLowerCase().includes(q) ||
+          ad.area.toLowerCase().includes(q) ||
+          ad.phone.toLowerCase().includes(q) ||
+          String(ad.paymentRequest?.refNumber || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aScore = (a.paymentRequest?.state === 'submitted' ? 2 : 0) + (a.status === 'pending' ? 1 : 0);
+        const bScore = (b.paymentRequest?.state === 'submitted' ? 2 : 0) + (b.status === 'pending' ? 1 : 0);
+        return bScore - aScore;
+      });
+  }, [effectiveListings, adFilter, search]);
 
   const filteredLedger = useMemo(() => {
     if (ledgerFilter === 'All') return ledger;
@@ -355,9 +441,39 @@ export default function AdminHub({
     return reports.filter((r) => r.status === 'Pending');
   }, [reports, reportFilter]);
 
-  // --- GRANT / EXTEND ACCESS FLOW ---
-  const openGrantModal = (listing) => {
+  // --- GRANT / EXTEND ACCESS FLOW (SUPPORTS PRE-FILL FROM OWNER PAYMENT REF #) ---
+  const openGrantModal = (listing, prefillReq = null) => {
+    const req = prefillReq || (listing.paymentRequest?.state === 'submitted' ? listing.paymentRequest : null);
     setGrantTarget(listing);
+
+    if (req) {
+      const isFounding = req.plan === 'founding' || Number(req.amountPHP) === 0;
+      const reqDays = Number(req.days);
+      const presetDays = [0, 1, 7, 15, 30].includes(reqDays) ? reqDays : 30;
+      const customD = [0, 1, 7, 15, 30].includes(reqDays) ? '' : String(reqDays || 30);
+      const reqPinDays = Number(req.pinDays) || 7;
+      const presetPinDays = [3, 7, 15, 30].includes(reqPinDays) ? reqPinDays : 7;
+      const customPinD = [3, 7, 15, 30].includes(reqPinDays) ? '' : String(reqPinDays);
+
+      setGrantForm({
+        type: isFounding ? 'Free Comp' : 'Paid',
+        days: presetDays,
+        customDays: customD,
+        amountPHP: String(isFounding ? 0 : req.amountPHP ?? CLARKHUB_CONFIG.pricing.standardMonthly),
+        method:
+          req.method && ['QR Ph / GCash', 'Maya / Bank', 'Cash'].includes(req.method)
+            ? req.method
+            : 'QR Ph / GCash',
+        refNumber: isFounding ? '' : String(req.refNumber || '').toUpperCase(),
+        pinAd: Boolean(req.pinAd),
+        pinDays: presetPinDays,
+        customPinDays: customPinD,
+        pinStartToday: true,
+        note: req.ownerNote ? `Owner note: ${req.ownerNote}` : req.planLabel || '',
+      });
+      return;
+    }
+
     setGrantForm({
       type: 'Paid',
       days: 30,
@@ -375,7 +491,7 @@ export default function AdminHub({
 
   const effectiveGrantDays = useMemo(() => {
     const custom = parseInt(grantForm.customDays, 10);
-    if (grantForm.customDays !== '' && Number.isFinite(custom) && custom > 0) return custom;
+    if (grantForm.customDays !== '' && Number.isFinite(custom) && custom >= 0) return custom;
     return Number(grantForm.days) || 0;
   }, [grantForm.days, grantForm.customDays]);
 
@@ -392,8 +508,8 @@ export default function AdminHub({
 
   const requestGrantConfirmation = () => {
     if (!grantTarget) return;
-    if (effectiveGrantDays <= 0) {
-      notify('Enter at least 1 day to grant.');
+    if (effectiveGrantDays <= 0 && !grantForm.pinAd) {
+      notify('Enter at least 1 day to grant (or enable Top Pin Add-On).');
       return;
     }
     if (grantForm.type === 'Paid') {
@@ -407,7 +523,10 @@ export default function AdminHub({
       }
     }
 
-    const newExpiry = stackExpiryDate(grantTarget.expiresAt, effectiveGrantDays);
+    const newExpiry =
+      effectiveGrantDays > 0
+        ? stackExpiryDate(grantTarget.expiresAt, effectiveGrantDays)
+        : grantTarget.expiresAt || stackExpiryDate(getTodayISO(), 30);
     const amount = grantForm.type === 'Paid' ? Number(grantForm.amountPHP) || 0 : 0;
     const newPinnedUntil = grantForm.pinAd
       ? resolvePinExpiry(grantTarget.pinnedUntil, effectivePinDays, grantForm.pinStartToday)
@@ -446,6 +565,8 @@ export default function AdminHub({
           planType: grantForm.type,
           pinned: Boolean(grantForm.pinAd),
           pinnedUntil: newPinnedUntil,
+          paymentRequest: null,
+          adminNote: '',
         };
 
         const newTx = {
@@ -469,19 +590,19 @@ export default function AdminHub({
               : `+${effectiveGrantDays}d Admin Free Comp${grantForm.pinAd ? ` + Pin (${effectivePinDays}d)` : ''}`),
         };
 
-        setListings((prev) => prev.map((item) => (item.code === grantTarget.code ? updatedListing : item)));
+        upsertListingInState(updatedListing, true);
         setLedger((prev) => [newTx, ...prev]);
         setGrantTarget(null);
         setConfirmState(null);
         setReceiptModal({ tx: newTx, listing: updatedListing });
-        notify(`Extended ${grantTarget.code} by +${effectiveGrantDays} days.`);
+        notify(effectiveGrantDays > 0 ? `Approved ${grantTarget.code} (+${effectiveGrantDays} days).` : `Approved Top Pin for ${grantTarget.code} (+${effectivePinDays} days).`);
       },
     });
   };
 
   // --- TAILORED CATEGORY LISTING EDITOR ---
   const openCreateListing = () => {
-    setEditorState({ isNew: true, data: createEmptyListing(listings) });
+    setEditorState({ isNew: true, data: createEmptyListing(effectiveListings) });
   };
 
   const openEditListing = (listing) => {
@@ -557,6 +678,9 @@ export default function AdminHub({
       contactPref: draft.contactPref || 'Call & SMS',
       contactHours: draft.contactHours.trim() || '8:00 AM – 8:00 PM',
       description: draft.description.trim(),
+      paymentRequest: draft.paymentRequest || null,
+      adminNote: draft.adminNote || '',
+      hasOwner: Boolean(draft.hasOwner),
     };
 
     if (draft.category === 'rentals') {
@@ -633,13 +757,8 @@ export default function AdminHub({
       cleanListing.market = { ...draft.market };
     }
 
-    if (editorState.isNew) {
-      setListings((prev) => [cleanListing, ...prev]);
-      notify(`Created listing ${cleanListing.code}.`);
-    } else {
-      setListings((prev) => prev.map((item) => (item.code === cleanListing.code ? cleanListing : item)));
-      notify(`Saved changes to ${cleanListing.code}.`);
-    }
+    upsertListingInState(cleanListing, true);
+    notify(editorState.isNew ? `Created listing ${cleanListing.code}.` : `Saved changes to ${cleanListing.code}.`);
     setEditorState(null);
   };
 
@@ -647,17 +766,11 @@ export default function AdminHub({
   const togglePin = (ad) => {
     const active = isPinActive(ad);
     if (active) {
-      setListings((prev) =>
-        prev.map((item) => (item.code === ad.code ? { ...item, pinned: false, pinnedUntil: '' } : item))
-      );
+      upsertListingInState({ ...ad, pinned: false, pinnedUntil: '' }, true);
       notify(`Unpinned ${ad.code}.`);
     } else {
       const until = resolvePinExpiry('', 7, true);
-      setListings((prev) =>
-        prev.map((item) =>
-          item.code === ad.code ? { ...item, pinned: true, pinnedUntil: until } : item
-        )
-      );
+      upsertListingInState({ ...ad, pinned: true, pinnedUntil: until }, true);
       notify(`Pinned ${ad.code} for 7 days (until ${formatShortDate(until)}).`);
     }
   };
@@ -665,7 +778,14 @@ export default function AdminHub({
   const togglePause = (ad) => {
     const wasPending = ad.status === 'pending';
     const nextStatus = ad.status === 'paused' || wasPending ? 'active' : 'paused';
-    setListings((prev) => prev.map((item) => (item.code === ad.code ? { ...item, status: nextStatus } : item)));
+    upsertListingInState(
+      {
+        ...ad,
+        status: nextStatus,
+        ...(wasPending ? { paymentRequest: null, adminNote: '' } : {}),
+      },
+      true
+    );
     notify(
       wasPending
         ? `Approved & published ${ad.code}!`
@@ -673,6 +793,44 @@ export default function AdminHub({
         ? `Paused ${ad.code}.`
         : `Resumed ${ad.code}.`
     );
+  };
+
+  const handleSaveAdminNote = async () => {
+    if (!noteModal?.ad) return;
+    if (!resolvedAdminPin) {
+      notify('Admin PIN missing in config.');
+      return;
+    }
+    setSavingNote(true);
+    try {
+      const { data, error } = await supabase.rpc('admin_set_listing_note', {
+        pin_attempt: resolvedAdminPin,
+        p_ad_code: noteModal.ad.code,
+        p_note: noteModal.note.trim(),
+        p_clear_payment_request: Boolean(noteModal.clearRequest),
+      });
+      if (error) throw error;
+      if (data?.error) {
+        notify(data.error);
+        return;
+      }
+      const updated = data?.listing || {
+        ...noteModal.ad,
+        adminNote: noteModal.note.trim(),
+        paymentRequest: noteModal.clearRequest ? null : noteModal.ad.paymentRequest,
+      };
+      upsertListingInState(updated, false);
+      setNoteModal(null);
+      notify(
+        noteModal.note.trim()
+          ? `Sent note to owner of ${noteModal.ad.code}.`
+          : `Cleared Admin note on ${noteModal.ad.code}.`
+      );
+    } catch (err) {
+      notify(err.message || 'Could not save Admin note. Run admin_set_listing_note SQL first.');
+    } finally {
+      setSavingNote(false);
+    }
   };
 
   const handleGenerateClaimCode = async (ad) => {
@@ -706,7 +864,7 @@ export default function AdminHub({
 
   // --- REPORT MODERATION & BLACKLIST ---
   const moderateReport = (report, action) => {
-    const linkedAd = listings.find((a) => a.code === report.adCode);
+    const linkedAd = effectiveListings.find((a) => a.code === report.adCode);
 
     if (action === 'dismiss') {
       setReports((prev) => prev.map((r) => (r.id === report.id ? { ...r, status: 'Dismissed' } : r)));
@@ -716,7 +874,7 @@ export default function AdminHub({
 
     if (action === 'pause') {
       if (linkedAd) {
-        setListings((prev) => prev.map((a) => (a.code === linkedAd.code ? { ...a, status: 'paused' } : a)));
+        upsertListingInState({ ...linkedAd, status: 'paused' }, true);
       }
       setReports((prev) => prev.map((r) => (r.id === report.id ? { ...r, status: 'Paused' } : r)));
       notify(`Paused ${report.adCode} pending verification.`);
@@ -736,9 +894,7 @@ export default function AdminHub({
         confirmLabel: 'Remove & Block Number',
         onConfirm: () => {
           if (linkedAd) {
-            setListings((prev) =>
-              prev.map((a) => (a.code === linkedAd.code ? { ...a, status: 'blocked', pinned: false, pinnedUntil: '' } : a))
-            );
+            upsertListingInState({ ...linkedAd, status: 'blocked', pinned: false, pinnedUntil: '', paymentRequest: null }, true);
             if (!isPhoneBlacklisted(blacklist, linkedAd.phone)) {
               setBlacklist((prev) => [
                 {
@@ -805,7 +961,7 @@ export default function AdminHub({
 
   // --- BACKUP & RESTORE ---
   const handleExportJSON = () => {
-    exportBackupJSON({ listings, ledger, reports, blacklist, broadcast, hotlines });
+    exportBackupJSON({ listings: effectiveListings, ledger, reports, blacklist, broadcast, hotlines });
     const nowIso = new Date().toISOString();
     if (setLastBackup) setLastBackup(nowIso);
     notify('Downloaded full JSON backup.');
@@ -865,20 +1021,31 @@ export default function AdminHub({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100"
-          >
-            <X className="w-3.5 h-3.5" />
-            Exit
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={syncingCloud}
+              onClick={() => fetchCloudListings(false)}
+              title="Refresh listings & payment requests from Supabase"
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-emerald-300 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-100"
+            >
+              <X className="w-3.5 h-3.5" />
+              Exit
+            </button>
+          </div>
         </div>
 
         {/* 4 ADMIN SUB-TABS */}
         <div className="grid grid-cols-4 gap-1.5 mt-3">
           {[
-            { id: 'ads', label: 'Ads', badge: pendingAdsCount + summary.expiringCount > 0 ? pendingAdsCount + summary.expiringCount : null, badgeCls: pendingAdsCount > 0 ? 'bg-sky-400 text-slate-950' : 'bg-amber-500 text-slate-950' },
+            { id: 'ads', label: 'Ads', badge: paymentRequestsCount + pendingAdsCount + summary.expiringCount > 0 ? paymentRequestsCount + pendingAdsCount + summary.expiringCount : null, badgeCls: paymentRequestsCount > 0 ? 'bg-emerald-400 text-slate-950' : pendingAdsCount > 0 ? 'bg-sky-400 text-slate-950' : 'bg-amber-500 text-slate-950' },
             { id: 'reports', label: 'Reports', badge: pendingReportsCount > 0 ? pendingReportsCount : null, badgeCls: 'bg-red-500 text-white' },
             { id: 'financials', label: 'Finance', badge: null },
             { id: 'system', label: 'System', badge: backupOverdue ? '!' : null, badgeCls: 'bg-amber-500 text-slate-950' },
@@ -960,7 +1127,8 @@ export default function AdminHub({
             {/* STATUS FILTER PILLS */}
             <div className="flex gap-1.5 overflow-x-auto pb-0.5">
               {[
-                { id: 'all', label: `All (${listings.length})` },
+                { id: 'all', label: `All (${effectiveListings.length})` },
+                { id: 'requests', label: `Ref # Queue (${paymentRequestsCount})` },
                 { id: 'pending', label: `Pending (${pendingAdsCount})` },
                 { id: 'active', label: 'Active' },
                 { id: 'expiring', label: `Expiring ≤3d (${summary.expiringCount})` },
@@ -986,8 +1154,16 @@ export default function AdminHub({
             <div className="space-y-2.5">
               {filteredListings.map((ad) => {
                 const badge = lifecycleBadge(ad);
+                const payReq = ad.paymentRequest?.state === 'submitted' ? ad.paymentRequest : null;
+                const payReqIsDup =
+                  payReq && payReq.plan !== 'founding' && isDuplicateRef(ledger, payReq.refNumber);
                 return (
-                  <div key={ad.code} className="bg-white rounded-xl border border-slate-200 p-3 shadow-xs space-y-2">
+                  <div
+                    key={ad.code}
+                    className={`bg-white rounded-xl border p-3 shadow-xs space-y-2 ${
+                      payReq ? 'border-emerald-400 ring-1 ring-emerald-200' : 'border-slate-200'
+                    }`}
+                  >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center flex-wrap gap-1.5">
@@ -1019,9 +1195,85 @@ export default function AdminHub({
                         Exp: <strong className="text-slate-700">{formatShortDate(ad.expiresAt)}</strong>
                       </span>
                       <span>
-                        {ad.planType} • Edits: {ad.editsUsed}/{CLARKHUB_CONFIG.pricing.freeEditsPerCycle}
+                        {ad.planType} • {ad.hasOwner ? 'Owner Linked' : 'Admin Managed'}
                       </span>
                     </div>
+
+                    {/* OWNER PAYMENT REF # SUBMISSION BANNER */}
+                    {payReq && (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-[11px] font-extrabold text-emerald-900 flex items-center gap-1">
+                              <CreditCard className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                              Payment Ref Submitted ({payReq.planLabel || payReq.plan})
+                            </p>
+                            <p className="text-[11px] text-slate-800">
+                              <strong>{formatPHP(payReq.amountPHP || 0)}</strong> • {payReq.method} • Ref:{' '}
+                              <span className="font-mono font-extrabold text-[#0F3D5E]">
+                                {payReq.refNumber}
+                              </span>
+                            </p>
+                            {payReq.ownerNote && (
+                              <p className="text-[10px] text-slate-600">Owner Note: “{payReq.ownerNote}”</p>
+                            )}
+                            {payReq.submittedAt && (
+                              <p className="text-[10px] text-slate-400">Submitted {payReq.submittedAt}</p>
+                            )}
+                          </div>
+                        </div>
+
+                        {payReqIsDup && (
+                          <p className="text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2 py-1 flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            Warning: This Reference # already exists in your ledger!
+                          </p>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openGrantModal(ad, payReq)}
+                            className="py-1.5 px-2 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center justify-center gap-1"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Review & Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNoteModal({
+                                ad,
+                                note: payReqIsDup
+                                  ? `Ref # ${payReq.refNumber} was already used. Please submit a new valid payment Reference #.`
+                                  : `Ref # ${payReq.refNumber} not found in GCash/QR Ph yet. Please double-check and re-submit.`,
+                                clearRequest: true,
+                              })
+                            }
+                            className="py-1.5 px-2 rounded-lg bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-bold flex items-center justify-center gap-1"
+                          >
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            Reject / Ask Fix
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* ACTIVE ADMIN NOTE INDICATOR */}
+                    {ad.adminNote && !payReq && (
+                      <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px] text-amber-900">
+                        <span className="truncate">
+                          <strong>Note sent:</strong> {ad.adminNote}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNoteModal({ ad, note: ad.adminNote, clearRequest: false })}
+                          className="shrink-0 underline font-bold text-amber-800"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-12 gap-1.5 pt-0.5">
                       <button
@@ -1328,7 +1580,7 @@ export default function AdminHub({
               </div>
 
               {filteredLedger.map((tx) => {
-                const linked = listings.find((l) => l.code === tx.adCode);
+                const linked = effectiveListings.find((l) => l.code === tx.adCode);
                 return (
                   <div
                     key={tx.id}
@@ -1399,7 +1651,7 @@ export default function AdminHub({
               </p>
               <button
                 type="button"
-                onClick={() => copyText(generateListingsJsSnippet(listings), 'Copied src/data/listings.js snippet!')}
+                onClick={() => copyText(generateListingsJsSnippet(effectiveListings), 'Copied src/data/listings.js snippet!')}
                 className="w-full py-2 px-3 rounded-xl bg-[#0F3D5E] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <Copy className="w-3.5 h-3.5" />
@@ -1567,9 +1819,9 @@ export default function AdminHub({
 
               {/* QUICK DAYS + CUSTOM */}
               <div className="space-y-1.5">
-                <label className="font-semibold text-slate-700">Days to Stack (+1 / +7 / +15 / +30 / Custom)</label>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {[1, 7, 15, 30].map((d) => (
+                <label className="font-semibold text-slate-700">Days to Stack (0d Pin-Only / +1 / +7 / +15 / +30)</label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[0, 1, 7, 15, 30].map((d) => (
                     <button
                       key={d}
                       type="button"
@@ -1580,7 +1832,7 @@ export default function AdminHub({
                           : 'bg-white text-slate-700 border-slate-200'
                       }`}
                     >
-                      +{d}d
+                      {d === 0 ? '0d' : `+${d}d`}
                     </button>
                   ))}
                 </div>
@@ -1598,7 +1850,7 @@ export default function AdminHub({
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center justify-between">
                 <span className="text-slate-500">Current: {formatShortDate(grantTarget.expiresAt)}</span>
                 <span className="font-bold text-emerald-700">
-                  New: {formatShortDate(stackExpiryDate(grantTarget.expiresAt, effectiveGrantDays))}
+                  New: {formatShortDate(effectiveGrantDays > 0 ? stackExpiryDate(grantTarget.expiresAt, effectiveGrantDays) : grantTarget.expiresAt)}
                 </span>
               </div>
 
@@ -1741,7 +1993,7 @@ export default function AdminHub({
                 onClick={requestGrantConfirmation}
                 className="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-300 text-white font-bold"
               >
-                Review & Confirm (+{effectiveGrantDays} Days)
+                {effectiveGrantDays > 0 ? `Review & Confirm (+${effectiveGrantDays} Days)` : `Review & Confirm (Pin +${effectivePinDays}d)`}
               </button>
             </div>
           </div>
@@ -2370,6 +2622,79 @@ export default function AdminHub({
                 className="py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
               >
                 Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: REJECT REF # / ADMIN NOTE ==================== */}
+      {noteModal && (
+        <div className="absolute inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="w-full bg-white rounded-2xl shadow-xl p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-amber-600" />
+                Send Admin Note ({noteModal.ad.code})
+              </h3>
+              <button type="button" onClick={() => setNoteModal(null)} className="text-slate-400">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-600">
+              This note appears directly on the owner&apos;s listing card inside <strong>Owner Login</strong> so they can fix their Ref # or details.
+            </p>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                'Ref # not found in GCash/QR Ph. Please double-check and re-submit.',
+                'Duplicate Ref #. Please submit a new valid payment Reference #.',
+                'Please add exact landmark & complete rates before approval.',
+              ].map((preset, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => setNoteModal((prev) => ({ ...prev, note: preset }))}
+                  className="text-[10px] font-semibold px-2 py-1 rounded-lg bg-slate-100 text-slate-700 hover:bg-amber-100"
+                >
+                  Quick #{idx + 1}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              value={noteModal.note}
+              onChange={(e) => setNoteModal((prev) => ({ ...prev, note: e.target.value }))}
+              placeholder="Write short note for owner (or leave blank to clear note)..."
+              className="w-full p-2.5 border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F3D5E]"
+            />
+
+            <label className="flex items-center gap-2 text-[11px] text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={noteModal.clearRequest}
+                onChange={(e) => setNoteModal((prev) => ({ ...prev, clearRequest: e.target.checked }))}
+              />
+              <span>Clear submitted Payment Ref # so owner can re-submit</span>
+            </label>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setNoteModal(null)}
+                className="py-2 rounded-xl bg-slate-100 text-slate-700 font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingNote}
+                onClick={handleSaveAdminNote}
+                className="py-2 rounded-xl bg-amber-600 disabled:bg-slate-400 text-white font-bold"
+              >
+                {savingNote ? 'Saving...' : 'Send Note to Owner'}
               </button>
             </div>
           </div>
