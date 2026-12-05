@@ -15,15 +15,21 @@ import {
   Trash2,
   ExternalLink,
   AlertCircle,
+  CreditCard,
+  CheckCircle2,
+  MessageSquare,
+  Mail,
+  RefreshCw,
 } from 'lucide-react';
 import { supabase } from '../utils/supabase';
-import { CATEGORIES, AREAS } from '../data/config';
+import { CLARKHUB_CONFIG, CATEGORIES, AREAS } from '../data/config';
 import {
   formatShortDate,
   getDaysRemaining,
   getListingLifecycle,
   normalizePhone,
   formatPHP,
+  buildSmsHref,
 } from '../utils/helpers';
 
 const CATEGORY_MAP = Object.fromEntries(CATEGORIES.map((c) => [c.id, c]));
@@ -41,6 +47,14 @@ function buildMoveInLabel(advMonths, depMonths, utilDep) {
   if (dep > 0) parts.push(`${dep} Mo Deposit`);
   if (util > 0) parts.push(`₱${util.toLocaleString()} Utility Dep`);
   return parts.length > 0 ? parts.join(' + ') : 'No Advance / Deposit';
+}
+
+function isPinActive(ad) {
+  if (!ad || !ad.pinned) return false;
+  if (!ad.pinnedUntil) return true;
+  const end = new Date(`${String(ad.pinnedUntil).slice(0, 10)}T23:59:59`);
+  if (Number.isNaN(end.getTime())) return true;
+  return Date.now() <= end.getTime();
 }
 
 function createBlankDraft() {
@@ -162,7 +176,54 @@ function hydrateDraft(listing) {
   };
 }
 
-export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify }) {
+export default function OwnerPortal({ config, onListingSaved, onPreviewListing, onNotify }) {
+  const cfg = config || CLARKHUB_CONFIG;
+  const standardFee = cfg?.pricing?.standardMonthly ?? 100;
+  const pinFee = cfg?.pricing?.topPinAddOn ?? 50;
+
+  const PAYMENT_PLANS = [
+    {
+      id: 'founding',
+      label: 'Founding Trial',
+      sub: '+30 days (₱0)',
+      amountPHP: 0,
+      days: 30,
+      pinAd: false,
+      pinDays: 0,
+      requiresRef: false,
+    },
+    {
+      id: 'standard',
+      label: 'Standard Pass',
+      sub: `+30 days (${formatPHP(standardFee)})`,
+      amountPHP: standardFee,
+      days: 30,
+      pinAd: false,
+      pinDays: 0,
+      requiresRef: true,
+    },
+    {
+      id: 'pinned',
+      label: 'Top Pin Pass',
+      sub: `+30d + Pin (${formatPHP(standardFee + pinFee)})`,
+      amountPHP: standardFee + pinFee,
+      days: 30,
+      pinAd: true,
+      pinDays: 30,
+      requiresRef: true,
+    },
+    {
+      id: 'pin_only',
+      label: 'Top Pin Add-On',
+      sub: `7d Top Pin (${formatPHP(pinFee)})`,
+      amountPHP: pinFee,
+      days: 0,
+      pinAd: true,
+      pinDays: 7,
+      requiresRef: true,
+    },
+  ];
+
   const [session, setSession] = useState(null);
   const [authMode, setAuthMode] = useState('signin'); // 'signin' | 'signup'
   const [email, setEmail] = useState('');
@@ -180,6 +241,16 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
   // Editor modal state
   const [editor, setEditor] = useState(null); // { isNew, data }
   const [saving, setSaving] = useState(false);
+
+  // Payment Ref # submission modal state
+  const [payTarget, setPayTarget] = useState(null);
+  const [payForm, setPayForm] = useState({
+    planId: 'standard',
+    method: 'QR Ph / GCash',
+    refNumber: '',
+    ownerNote: '',
+  });
+  const [submittingPay, setSubmittingPay] = useState(false);
 
   const notify = (msg) => {
     if (onNotify) onNotify(msg);
@@ -262,6 +333,7 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
   const handleSignOut = async () => {
     await supabase.auth.signOut();
     setEditor(null);
+    setPayTarget(null);
     notify('Signed out.');
   };
 
@@ -290,6 +362,68 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
       notify(err.message || 'Failed to claim listing.');
     } finally {
       setClaiming(false);
+    }
+  };
+
+  const openPaymentModal = (ad) => {
+    const existingReq = ad.paymentRequest;
+    const defaultPlan =
+      existingReq?.plan || (ad.status === 'pending' ? 'founding' : 'standard');
+    setPayTarget(ad);
+    setPayForm({
+      planId: defaultPlan,
+      method: existingReq?.method && existingReq.method !== 'Admin Comp' ? existingReq.method : 'QR Ph / GCash',
+      refNumber:
+        existingReq?.refNumber && existingReq.refNumber !== 'FOUNDING-TRIAL'
+          ? existingReq.refNumber
+          : '',
+      ownerNote: existingReq?.ownerNote || '',
+    });
+  };
+
+  const handleSubmitPaymentRequest = async (e) => {
+    e.preventDefault();
+    if (!payTarget) return;
+    const chosen = PAYMENT_PLANS.find((p) => p.id === payForm.planId) || PAYMENT_PLANS[1];
+
+    if (chosen.requiresRef && payForm.refNumber.trim().length < 4) {
+      notify('Please enter your valid Payment Reference # (min 4 characters).');
+      return;
+    }
+
+    setSubmittingPay(true);
+    try {
+      const reqPayload = {
+        plan: chosen.id,
+        planLabel: chosen.label,
+        days: chosen.days,
+        pinAd: chosen.pinAd,
+        pinDays: chosen.pinDays,
+        amountPHP: chosen.amountPHP,
+        method: chosen.requiresRef ? payForm.method : 'Founding Trial',
+        refNumber: chosen.requiresRef
+          ? payForm.refNumber.trim().toUpperCase()
+          : 'FOUNDING-TRIAL',
+        ownerNote: payForm.ownerNote.trim(),
+      };
+
+      const { data, error } = await supabase.rpc('owner_submit_payment_request', {
+        p_ad_code: payTarget.code,
+        p_request: reqPayload,
+      });
+      if (error) throw error;
+      if (data?.error) {
+        notify(data.error);
+        return;
+      }
+      if (data?.listing && onListingSaved) onListingSaved(data.listing);
+      setPayTarget(null);
+      await loadMyListings();
+      notify(`Submitted ${chosen.label} request for ${payTarget.code}! Admin will verify shortly.`);
+    } catch (err) {
+      notify(err.message || 'Could not submit payment reference.');
+    } finally {
+      setSubmittingPay(false);
     }
   };
 
@@ -450,13 +584,16 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
         return;
       }
       if (data?.listing && onListingSaved) onListingSaved(data.listing);
+      const savedListing = data?.listing;
+      const wasNew = editor.isNew;
       setEditor(null);
       await loadMyListings();
-      notify(
-        editor.isNew
-          ? `Submitted ${data.code}! Send payment/receipt in Inbox so Admin can approve it.`
-          : `Saved changes to ${data.code}!`
-      );
+      if (wasNew && savedListing) {
+        notify(`Submitted ${data.code}! Now submit your Payment Ref # or Founding Trial request.`);
+        openPaymentModal(savedListing);
+      } else {
+        notify(`Saved changes to ${data.code}!`);
+      }
     } catch (err) {
       notify(err.message || 'Could not save listing.');
     } finally {
@@ -477,7 +614,7 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
             {authMode === 'signin' ? 'Sign In to Manage Your Listings' : 'Create Your Owner Account'}
           </h2>
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            Edit prices, update available slots/rooms, or pause your listing anytime—unlimited edits after Admin approval.
+            Post new ads, submit your payment Reference # directly on your listing, and edit slots, rooms, or rates anytime—unlimited edits.
           </p>
         </div>
 
@@ -548,11 +685,38 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
           <span className="font-mono font-bold">Ad Code</span> + <span className="font-mono font-bold">Claim Code</span>{' '}
           inside to link it to your phone.
         </p>
+
+        {/* SUPPORT FALLBACK FOR PASSWORD RESET */}
+        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[11px] text-slate-500">
+          <span>Forgot password or need help?</span>
+          <div className="flex items-center gap-1.5">
+            {cfg?.adminPhone && (
+              <a
+                href={buildSmsHref(cfg.adminPhone, `CLARKHUB OWNER HELP\nEmail: ${email || '[My Email]'}\nIssue: Forgot password / account assistance`)}
+                className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1"
+              >
+                <MessageSquare className="w-3 h-3" />
+                SMS
+              </a>
+            )}
+            {cfg?.adminEmail && (
+              <a
+                href={`mailto:${cfg.adminEmail}?subject=${encodeURIComponent('ClarkHub Owner Account Help')}`}
+                className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold inline-flex items-center gap-1"
+              >
+                <Mail className="w-3 h-3" />
+                Email
+              </a>
+            )}
+          </div>
+        </div>
       </div>
     );
   }
 
   // ==================== VIEW 2: LOGGED-IN OWNER DASHBOARD ====================
+  const selectedPlanObj = PAYMENT_PLANS.find((p) => p.id === payForm.planId) || PAYMENT_PLANS[1];
+
   return (
     <div className="space-y-3 text-xs">
       {/* ACCOUNT BAR */}
@@ -562,6 +726,15 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
           <p className="text-xs font-extrabold text-slate-900 truncate">{session.user?.email}</p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={loadMyListings}
+            disabled={loadingListings}
+            title="Refresh Listings"
+            className="p-2 rounded-xl bg-slate-100 text-slate-600"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingListings ? 'animate-spin' : ''}`} />
+          </button>
           <button
             type="button"
             onClick={() => setEditor({ isNew: true, data: createBlankDraft() })}
@@ -614,7 +787,7 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
       </form>
 
       {/* MY LISTINGS LIST */}
-      {loadingListings ? (
+      {loadingListings && myListings.length === 0 ? (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-slate-500">
           Loading your listings...
         </div>
@@ -630,8 +803,10 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
         <div className="space-y-2.5">
           {myListings.map((ad) => {
             const isPending = ad.status === 'pending';
+            const isBlocked = ad.status === 'blocked';
             const life = isPending ? 'pending' : getListingLifecycle(ad);
             const daysLeft = getDaysRemaining(ad.expiresAt);
+            const hasSubmittedPay = ad.paymentRequest?.state === 'submitted';
 
             return (
               <div
@@ -659,16 +834,18 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
                       >
                         {isPending
                           ? 'PENDING APPROVAL'
+                          : isBlocked
+                          ? 'BLOCKED'
                           : life === 'paused'
                           ? 'PAUSED'
                           : life === 'expired'
                           ? 'EXPIRED'
                           : `LIVE • ${daysLeft}d left`}
                       </span>
-                      {ad.pinned && (
+                      {isPinActive(ad) && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 inline-flex items-center gap-0.5">
                           <Pin className="w-2.5 h-2.5" />
-                          Pinned
+                          {ad.pinnedUntil ? `Pin → ${formatShortDate(ad.pinnedUntil)}` : 'Pinned'}
                         </span>
                       )}
                     </div>
@@ -687,21 +864,91 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
                   <span className="text-emerald-700 font-bold">Unlimited Edits</span>
                 </div>
 
-                {isPending && (
-                  <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 flex items-start gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                    <span>
-                      Submitted! Message <strong>{ad.code}</strong> in the <strong>Inbox</strong> tab with your payment
-                      ref (or Founding Trial request) to go live.
-                    </span>
-                  </p>
+                {/* ADMIN NOTE / REJECTION FEEDBACK */}
+                {ad.adminNote && (
+                  <div className="text-[11px] text-amber-950 bg-amber-50 border border-amber-300 rounded-xl p-2.5 space-y-1.5">
+                    <p className="font-extrabold flex items-center gap-1 text-amber-800">
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      Admin Note (Action Needed):
+                    </p>
+                    <p className="leading-relaxed">{ad.adminNote}</p>
+                    {!isBlocked && (
+                      <button
+                        type="button"
+                        onClick={() => openPaymentModal(ad)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[10px] font-bold"
+                      >
+                        Re-Submit Payment Ref #
+                      </button>
+                    )}
+                  </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                {/* SUBMITTED PAYMENT REF STATUS */}
+                {hasSubmittedPay && (
+                  <div className="text-[11px] text-sky-950 bg-sky-50 border border-sky-200 rounded-xl p-2.5 flex items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="font-extrabold text-[#0F3D5E] flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        Payment Ref Submitted — Pending Admin Review
+                      </p>
+                      <p className="text-slate-700">
+                        <strong>{ad.paymentRequest.planLabel || ad.paymentRequest.plan}</strong> •{' '}
+                        {formatPHP(ad.paymentRequest.amountPHP || 0)} • Ref:{' '}
+                        <span className="font-mono font-bold text-[#0F3D5E]">
+                          {ad.paymentRequest.refNumber}
+                        </span>
+                      </p>
+                      {ad.paymentRequest.ownerNote && (
+                        <p className="text-[10px] text-slate-500">Note: {ad.paymentRequest.ownerNote}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openPaymentModal(ad)}
+                      className="shrink-0 px-2 py-1 rounded-lg bg-white border border-sky-200 text-[#0F3D5E] text-[10px] font-bold"
+                    >
+                      Edit Ref
+                    </button>
+                  </div>
+                )}
+
+                {/* PROMPT TO SUBMIT REF # IF PENDING & NOT YET SUBMITTED */}
+                {isPending && !hasSubmittedPay && !ad.adminNote && (
+                  <div className="text-[11px] text-emerald-950 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                    <span>
+                      <strong>Next step:</strong> Submit your Payment Ref # or Founding Trial request so Admin can approve your ad.
+                    </span>
+                  </div>
+                )}
+
+                {/* PRIMARY ACTION: SUBMIT REF # / RENEW / TOP PIN */}
+                {!isBlocked && (
                   <button
                     type="button"
+                    onClick={() => openPaymentModal(ad)}
+                    className={`w-full py-2 px-3 rounded-xl font-extrabold flex items-center justify-center gap-1.5 ${
+                      isPending && !hasSubmittedPay
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                    }`}
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    {isPending
+                      ? hasSubmittedPay
+                        ? 'Update Payment Ref #'
+                        : 'Submit Payment Ref # / Activate Ad'
+                      : 'Renew (+30d) or Add Top Pin (Ref #)'}
+                  </button>
+                )}
+
+                {/* SECONDARY ACTIONS */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isBlocked}
                     onClick={() => setEditor({ isNew: false, data: hydrateDraft(ad) })}
-                    className="py-2 px-2 rounded-xl bg-[#0F3D5E] text-white font-bold flex items-center justify-center gap-1"
+                    className="py-2 px-2 rounded-xl bg-[#0F3D5E] disabled:opacity-40 text-white font-bold flex items-center justify-center gap-1"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                     Edit Ad
@@ -709,7 +956,7 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
 
                   <button
                     type="button"
-                    disabled={isPending || ad.status === 'blocked'}
+                    disabled={isPending || isBlocked}
                     onClick={() => handleTogglePause(ad)}
                     className="py-2 px-2 rounded-xl bg-slate-100 disabled:opacity-40 text-slate-800 font-bold flex items-center justify-center gap-1"
                   >
@@ -740,6 +987,141 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* DIRECT ADMIN FALLBACK FOOTER */}
+      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+        <span>Need account help or have a dispute?</span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {cfg?.adminPhone && (
+            <a
+              href={buildSmsHref(cfg.adminPhone, `CLARKHUB OWNER SUPPORT\nAccount: ${session.user?.email}\nMessage: `)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-800 font-bold inline-flex items-center gap-1"
+            >
+              <MessageSquare className="w-3 h-3 text-emerald-600" />
+              SMS Admin
+            </a>
+          )}
+          {cfg?.adminEmail && (
+            <a
+              href={`mailto:${cfg.adminEmail}?subject=${encodeURIComponent(`ClarkHub Support: ${session.user?.email}`)}`}
+              className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-800 font-bold inline-flex items-center gap-1"
+            >
+              <Mail className="w-3 h-3 text-[#0F3D5E]" />
+              Email
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* ==================== MODAL: SUBMIT PAYMENT REF # / ACTIVATE / RENEW ==================== */}
+      {payTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-end justify-center p-2">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-[#0B192C] text-white flex items-center justify-between">
+              <div className="min-w-0">
+                <p className="text-[11px] text-emerald-300 font-mono font-bold">{payTarget.code}</p>
+                <h3 className="text-xs font-bold truncate">Submit Payment Reference #</h3>
+              </div>
+              <button type="button" onClick={() => setPayTarget(null)} className="p-1 text-slate-300">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitPaymentRequest} className="p-4 overflow-y-auto space-y-3 text-xs">
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 space-y-1 text-[11px] text-emerald-950">
+                <p className="font-extrabold text-emerald-900">
+                  Pay via QR Ph / GCash ({cfg?.qrPhAccountName || 'ClarkHub Admin'})
+                </p>
+                <p className="leading-relaxed">
+                  Send payment first (or choose <strong>Founding Trial</strong> for ₱0), then enter your exact{' '}
+                  <strong>Reference #</strong> below. Admin verifies and activates directly from your listing.
+                </p>
+                {cfg?.adminPhone && (
+                  <p className="font-mono font-bold text-emerald-800">GCash / Admin #: {cfg.adminPhone}</p>
+                )}
+              </div>
+
+              {/* PLAN SELECTOR */}
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-700">Select Plan / Add-On</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PAYMENT_PLANS.map((p) => {
+                    const active = payForm.planId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setPayForm((prev) => ({ ...prev, planId: p.id }))}
+                        className={`text-left p-2.5 rounded-xl border transition ${
+                          active
+                            ? 'bg-sky-50 border-[#0F3D5E] ring-1 ring-[#0F3D5E]'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <p className="text-[11px] font-extrabold text-slate-900">{p.label}</p>
+                        <p className="text-[10px] font-semibold text-[#0F3D5E] mt-0.5">{p.sub}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {selectedPlanObj.requiresRef && (
+                <>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Payment Method</label>
+                    <select
+                      value={payForm.method}
+                      onChange={(e) => setPayForm((prev) => ({ ...prev, method: e.target.value }))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl bg-white"
+                    >
+                      <option>QR Ph / GCash</option>
+                      <option>Maya / Bank</option>
+                      <option>Cash</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Payment Reference # <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      required
+                      value={payForm.refNumber}
+                      onChange={(e) => setPayForm((prev) => ({ ...prev, refNumber: e.target.value }))}
+                      placeholder="e.g., GC-889120 or 00192837465"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono uppercase focus:outline-none focus:border-[#0F3D5E]"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Short Note to Admin (Optional)</label>
+                <input
+                  value={payForm.ownerNote}
+                  onChange={(e) => setPayForm((prev) => ({ ...prev, ownerNote: e.target.value }))}
+                  placeholder="e.g., Sent via GCash under Maria C."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submittingPay}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 disabled:bg-slate-400 text-white font-extrabold flex items-center justify-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                {submittingPay
+                  ? 'Submitting...'
+                  : selectedPlanObj.requiresRef
+                  ? `Submit Ref # for Verification (${formatPHP(selectedPlanObj.amountPHP)})`
+                  : 'Request Founding Trial Activation (₱0)'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
@@ -1291,7 +1673,7 @@ export default function OwnerPortal({ onListingSaved, onPreviewListing, onNotify
                 className="w-full py-2.5 rounded-xl bg-[#0F3D5E] disabled:bg-slate-400 text-white font-bold flex items-center justify-center gap-1.5"
               >
                 <Check className="w-4 h-4" />
-                {saving ? 'Saving...' : editor.isNew ? 'Submit Listing' : 'Save Changes'}
+                {saving ? 'Saving...' : editor.isNew ? 'Submit Listing & Continue to Payment' : 'Save Changes'}
               </button>
             </div>
           </div>
